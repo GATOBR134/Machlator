@@ -1,5 +1,5 @@
 # Gato626: compila o Machlator LD com as minhas mudancas, assinado com a minha chave.
-# Rodar: aba Actions > "Gato build" > Run workflow. O APK sai em Artifacts.
+# Rodar: aba Actions > "Gato build" > Run workflow. O APK sai em Artifacts e em Releases.
 name: Gato build
 on:
   workflow_dispatch:
@@ -7,6 +7,8 @@ on:
       nome:
         description: "Nome da versao (ex.: 0.4.74-gato12)"
         default: "0.4.74-gato12"
+permissions:
+  contents: write
 jobs:
   apk:
     runs-on: ubuntu-24.04
@@ -50,3 +52,13 @@ jobs:
         with:
           name: Machlator-LD-${{ inputs.nome }}
           path: work/Machlator-ludashi.apk
+      - name: Publicar na pagina de Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp work/Machlator-ludashi.apk "Machlator-LD-${{ inputs.nome }}.apk"
+          if gh release view "${{ inputs.nome }}" >/dev/null 2>&1; then
+            gh release upload "${{ inputs.nome }}" "Machlator-LD-${{ inputs.nome }}.apk" --clobber
+          else
+            gh release create "${{ inputs.nome }}" "Machlator-LD-${{ inputs.nome }}.apk" --title "Machlator LD ${{ inputs.nome }}" --notes "APK LD assinado com a chave gato. Instalar por cima do atual, sem desinstalar."
+          fi
