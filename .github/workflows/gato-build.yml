@@ -1,0 +1,37 @@
+# Gato626: compila o Machlator LD com as minhas mudancas, assinado com a minha chave.
+# Rodar: aba Actions > "Gato build" > Run workflow. O APK sai em Artifacts.
+name: Gato build
+on:
+  workflow_dispatch:
+    inputs:
+      nome:
+        description: "Nome da versao (ex.: 0.4.74-gato12)"
+        default: "0.4.74-gato12"
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Aplicar as mudancas gato
+        run: git apply --whitespace=nowarn gato626-mods.patch
+      - name: Cache das ferramentas (JDK, Kotlin, SDK, NDK)
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: gato-toolchain-${{ hashFiles('tools/toolchain.py') }}
+      - name: Minha chave
+        env:
+          KEYSTORE: ${{ secrets.GATO_KEYSTORE_B64 }}
+        run: |
+          [ -n "$KEYSTORE" ] || { echo "::error::Falta o segredo GATO_KEYSTORE_B64"; exit 1; }
+          mkdir -p work
+          printf '%s' "$KEYSTORE" | base64 -d > work/debug.keystore
+      - name: Compilar
+        env:
+          MACHLATOR_FULL_SPEED: "1"
+          MLR_VERSION_NAME: ${{ inputs.nome }}
+        run: python3 tools/build_apk.py --keep-version --ludashi --accept-licenses
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Machlator-LD-${{ inputs.nome }}
+          path: work/Machlator-ludashi.apk
