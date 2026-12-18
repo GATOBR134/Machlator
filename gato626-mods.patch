@@ -1,0 +1,2101 @@
+diff --git a/android-app/src/main/kotlin/com/K1rAQu/Machlator/ControlTuning.kt b/android-app/src/main/kotlin/com/K1rAQu/Machlator/ControlTuning.kt
+new file mode 100644
+index 0000000..6c821cc
+--- /dev/null
++++ b/android-app/src/main/kotlin/com/K1rAQu/Machlator/ControlTuning.kt
+@@ -0,0 +1,133 @@
++package com.K1rAQu.Machlator
++
++import java.io.File
++
++/**
++ * Gato626 build: the Control (Ultimate Edition, Mac) options of the "Game graphics" page, the same scheme as the
++ * Resident Evil Village block (ControlTuning.kt): rules of <game folder>/machlator_dispatch_skip.txt, read again by the
++ * runtime every 2 s, kept in the game's folder.
++ *
++ * Measured on a Galaxy A55 (Xclipse 530, RADV), 2026-12-14/15, at 768x432 -> 960x540:
++ *  - blurAndUncompress: the heaviest compute pass, 4-8 ms a frame at full rate; half rate looked the same;
++ *  - view_volume_fill: volumetric fog / light, 2-4 ms; half rate looked the same;
++ *  - shadow_filter_CS: soft shadow edges, ~2 ms; at half rate shadow edges may shimmer when moving.
++ * deferredlight_gbuffer_all_CS (the main lighting) is left alone: skipping it would flicker the whole scene.
++ * Lines this page does not manage are kept as they are.
++ */
++object ControlTuning {
++    const val FILE_NAME = "machlator_dispatch_skip.txt"
++
++    class Effect(val name: String, val titleEn: String, val titleRu: String, val hintEn: String, val hintRu: String,
++                 val rates: List<Int>, val default: Int)
++
++    val effects: List<Effect> = listOf(
++        Effect("blurAndUncompress", "Heavy blur pass", "Тяжёлое размытие",
++            "The heaviest effect (4-8 ms a frame at full rate). Half looked the same in testing.",
++            "Самый тяжёлый эффект (4-8 мс на кадр). Половина выглядела так же.", listOf(1, 2, 4), 2),
++        Effect("view_volume_fill", "Volumetric fog", "Объёмный туман",
++            "Fog and light shafts (2-4 ms). Half: the fog may flicker a little.",
++            "Туман и лучи света (2-4 мс). Половина: туман может слегка мерцать.", listOf(1, 2), 2),
++        Effect("shadow_filter_CS", "Shadow softening", "Сглаживание теней",
++            "Soft shadow edges (about 2 ms). Half: shadow edges may shimmer when moving.",
++            "Мягкие края теней (около 2 мс). Половина: края теней могут дрожать при движении.", listOf(1, 2), 2),
++    )
++
++    /** Control has no back-to-back dispatches worth a "nobarrier" rule (none were seen in the logs). */
++    val noBarrier: List<String> = emptyList()
++
++    fun rateLabel(r: Int): String = when (r) {
++        1 -> tr("Full", "Полный", "Повний")
++        2 -> tr("Half", "Половина", "Половина")
++        4 -> tr("A quarter", "Четверть", "Чверть")
++        0 -> tr("Off", "Выкл", "Вимк")
++        else -> "1/$r"
++    }
++
++    /** Control is the game of this run: its name, or a Control*.app in the game folder. */
++    fun isControl(gameName: String, gameRoot: String): Boolean =
++        gameName.equals("Control", ignoreCase = true) ||
++            gameName.startsWith("Control Ultimate", ignoreCase = true) ||
++            (gameRoot.isNotEmpty() && (File(gameRoot).list()?.any {
++                it.startsWith("Control", ignoreCase = true) && it.endsWith(".app")
++            } == true))
++
++    class State(val rates: MutableMap<String, Int>, var noBarrierOn: Boolean, val other: MutableList<String>)
++
++    fun read(gameRoot: String): State {
++        val rates = effects.associate { it.name to it.default }.toMutableMap()
++        var nb = false
++        val other = ArrayList<String>()
++        val f = File(gameRoot, FILE_NAME)
++        if (f.isFile) {
++            val nbSeen = HashSet<String>()
++            for (raw in runCatching { f.readLines() }.getOrDefault(emptyList())) {
++                val line = raw.substringBefore('#').trim()
++                val parts = line.split(Regex("\\s+")).filter { it.isNotEmpty() }
++                when {
++                    parts.size == 2 && parts[0] == "nobarrier" && parts[1] in noBarrier -> nbSeen += parts[1]
++                    parts.size == 2 && effects.any { it.name == parts[0] } && parts[1].toIntOrNull() != null ->
++                        rates[parts[0]] = parts[1].toInt()
++                    raw.isBlank() || raw.trimStart().startsWith("#") -> {}
++                    else -> other += raw
++                }
++            }
++            nb = nbSeen.isNotEmpty()
++        }
++        return State(rates, nb, other)
++    }
++
++    /** Writes the file: this page's rules, then every other line as it was. False when it could not be written. */
++    fun write(gameRoot: String, s: State): Boolean {
++        val sb = StringBuilder()
++        sb.append("# Machlator (Gato626) - Control. Changed from the in-game panel; read again every 2 s.\n")
++        sb.append("# <effect> <N>: 1 = every frame, 2 = every other frame, 4 = one frame in four, 0 = never.\n")
++        for (e in effects) sb.append(e.name).append(' ').append(s.rates[e.name] ?: e.default).append('\n')
++        if (s.noBarrierOn) for (n in noBarrier) sb.append("nobarrier ").append(n).append('\n')
++        for (o in s.other) sb.append(o).append('\n')
++        return runCatching {
++            val f = File(gameRoot, FILE_NAME)
++            val tmp = File(gameRoot, "$FILE_NAME.tmp")
++            tmp.writeText(sb.toString())
++            if (!tmp.renameTo(f)) { f.writeText(sb.toString()); tmp.delete() }
++            true
++        }.getOrDefault(false)
++    }
++}
++
++/** The rows of the Control block (page "Game graphics"). */
++internal object ControlTuningPage {
++    val builders: Map<String, OverlayBuilder> = mapOf("control_tuning" to ::tuning)
++
++    @Suppress("UNUSED_PARAMETER")
++    private fun tuning(h: OverlayHost, item: OverlayItem) {
++        val root = h.facts.gameRoot
++        val st = ControlTuning.read(root)
++        fun save(row: OverlayRow?) {
++            if (!ControlTuning.write(root, st)) {
++                row?.sub(tr("Could not write ${ControlTuning.FILE_NAME} in the game folder.",
++                    "Не удалось записать ${ControlTuning.FILE_NAME} в папку игры.",
++                    "Не вдалося записати ${ControlTuning.FILE_NAME} у теку гри."), Ui.DANGER)
++            }
++        }
++        for (e in ControlTuning.effects) {
++            val cur = st.rates[e.name] ?: e.default
++            val idx = e.rates.indexOf(cur).let { if (it < 0) e.rates.indexOf(e.default) else it }
++            lateinit var row: OverlayRow
++            row = h.selectRow(tr(e.titleEn, e.titleRu, e.titleEn), tr(e.hintEn, e.hintRu, e.hintEn),
++                e.rates.map { ControlTuning.rateLabel(it) }, idx) { i ->
++                st.rates[e.name] = e.rates[i]
++                save(row)
++            }.row
++        }
++        restoreRow(h, tr("Back to the settings this build starts with (also puts the heavy effects of the list " +
++            "back to Full and turns VRS off). Use it when something flickers or the FPS got worse.",
++            "Вернуть исходные настройки сборки (и тяжёлые эффекты списка снова «Полный»).",
++            "Повернути початкові налаштування збірки (і важкі ефекти списку знову «Повний»).")) {
++            for (e in ControlTuning.effects) st.rates[e.name] = e.default
++            st.other.removeAll { HeavyEffects.isEffectRule(it) || HeavyEffects.isVrsLine(it) }
++            ControlTuning.write(root, st)
++        }
++        // A first open writes the defaults, so the runtime has the rules from the start.
++        if (!java.io.File(root, ControlTuning.FILE_NAME).isFile) save(null)
++    }
++}
+diff --git a/android-app/src/main/kotlin/com/K1rAQu/Machlator/GameActivity.kt b/android-app/src/main/kotlin/com/K1rAQu/Machlator/GameActivity.kt
+index a0c37db..bce77d2 100644
+--- a/android-app/src/main/kotlin/com/K1rAQu/Machlator/GameActivity.kt
++++ b/android-app/src/main/kotlin/com/K1rAQu/Machlator/GameActivity.kt
+@@ -1237,6 +1237,7 @@ class GameActivity : Activity(), SurfaceHolder.Callback {
+             version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "",
+             logPath = intent.getStringExtra(EXTRA_LOG_PATH) ?: "",
+             gameName = GameLibrary.current?.name ?: "",
++            gameRoot = intent.getStringExtra(EXTRA_GAME_ROOT) ?: "",
+             debugMode = live.debugMode,
+             mfxKnown = metalFx != null,
+             mfxNamed = metalFx?.upscalerNamed == true,
+diff --git a/android-app/src/main/kotlin/com/K1rAQu/Machlator/HeavyEffects.kt b/android-app/src/main/kotlin/com/K1rAQu/Machlator/HeavyEffects.kt
+new file mode 100644
+index 0000000..64ad518
+--- /dev/null
++++ b/android-app/src/main/kotlin/com/K1rAQu/Machlator/HeavyEffects.kt
+@@ -0,0 +1,226 @@
++package com.K1rAQu.Machlator
++
++import java.io.File
++
++/**
++ * Gato626 build: "Heavy effects" for any game, the automatic form of the Resident Evil Village / Control blocks.
++ *
++ * The runtime writes <game folder>/machlator_heavy_effects.txt after every GPU profile window (performance diagnostics
++ * on): the compute functions that cost the most GPU time, "<name> <ms a frame>", heaviest first. This block lists them
++ * with a rate each (every frame / every other frame / one in four), written as rules of machlator_dispatch_skip.txt,
++ * which the runtime reads again every 2 s. A function with a rule stays in the list even when it drops out of the
++ * profile (its skipped dispatches are not timed). The effects the game's own block already manages are left to it.
++ * Lines of the rules file that this block does not manage are kept as they are.
++ */
++object HeavyEffects {
++    const val LIST_FILE = "machlator_heavy_effects.txt"
++    const val RULES_FILE = "machlator_dispatch_skip.txt"
++    val rates = listOf(1, 2, 4)
++
++    class Entry(val name: String, val ms: Double?)
++
++    /** The effects of the game's own block (they are set there). */
++    private fun managedElsewhere(gameName: String, gameRoot: String): Set<String> = when {
++        Re8Tuning.isRe8(gameName, gameRoot) -> Re8Tuning.effects.map { it.name }.toSet()
++        ControlTuning.isControl(gameName, gameRoot) -> ControlTuning.effects.map { it.name }.toSet()
++        else -> emptySet()
++    }
++
++    /** Lines of the rules file that are settings, not effects (Resident Evil Village's time fix, ...). */
++    private val notEffects = setOf("nobarrier", "env", "re8maxdelta", "re8timefix", "vrs")
++
++    private val ruleLine = Regex("^\\s*(\\S+)\\s+(\\d+)\\s*(#.*)?$")
++
++    /** name -> rate of the rules file (plain "<name> <N>" lines only). */
++    fun readRules(gameRoot: String): Map<String, Int> {
++        val f = File(gameRoot, RULES_FILE)
++        if (!f.isFile) return emptyMap()
++        val out = LinkedHashMap<String, Int>()
++        for (raw in runCatching { f.readLines() }.getOrDefault(emptyList())) {
++            val m = ruleLine.matchEntire(raw) ?: continue
++            if (m.groupValues[1] in notEffects) continue
++            out[m.groupValues[1]] = m.groupValues[2].toInt()
++        }
++        return out
++    }
++
++    /** The heavy effects measured, then those that only have a rule, without the game block's own. */
++    fun entries(gameName: String, gameRoot: String): List<Entry> {
++        val skip = managedElsewhere(gameName, gameRoot)
++        val out = ArrayList<Entry>()
++        val seen = HashSet<String>()
++        val f = File(gameRoot, LIST_FILE)
++        if (f.isFile) {
++            for (raw in runCatching { f.readLines() }.getOrDefault(emptyList())) {
++                if (raw.isBlank() || raw.trimStart().startsWith("#")) continue
++                val p = raw.trim().split(Regex("\\s+"))
++                if (p.size < 2 || p[0] in skip || !seen.add(p[0])) continue
++                out += Entry(p[0], p[1].toDoubleOrNull())
++            }
++        }
++        for ((name, rate) in readRules(gameRoot)) {
++            if (rate != 1 && name !in skip && seen.add(name)) out += Entry(name, null)
++        }
++        return out
++    }
++
++    /** A plain "<effect> <N>" rule line (not a setting such as re8maxdelta, env or nobarrier). */
++    fun isEffectRule(line: String): Boolean {
++        val m = ruleLine.matchEntire(line) ?: return false
++        return m.groupValues[1] !in notEffects
++    }
++
++    /** Drops every effect rule except the game block's own: the heavy effects all go back to every frame. */
++    fun resetAll(gameName: String, gameRoot: String): Boolean = runCatching {
++        val f = File(gameRoot, RULES_FILE)
++        if (!f.isFile) return@runCatching true
++        val keep = managedElsewhere(gameName, gameRoot)
++        val lines = f.readLines().map { l ->
++            val m = ruleLine.matchEntire(l)
++            if (m == null || m.groupValues[1] in notEffects || m.groupValues[1] in keep) l
++            else "${m.groupValues[1]} 1"
++        }.distinct()
++        val text = lines.joinToString("\n") + "\n"
++        val tmp = File(gameRoot, "$RULES_FILE.tmp")
++        tmp.writeText(text)
++        if (!tmp.renameTo(f)) { f.writeText(text); tmp.delete() }
++        true
++    }.getOrDefault(false)
++
++    /** "vrs <N>" of the rules file: 0 = off .. 3 = strong (Gato626 build). */
++    fun readVrs(gameRoot: String): Int {
++        val f = File(gameRoot, RULES_FILE)
++        if (!f.isFile) return 0
++        for (raw in runCatching { f.readLines() }.getOrDefault(emptyList())) {
++            val p = raw.substringBefore('#').trim().split(Regex("\\s+"))
++            if (p.size == 2 && p[0] == "vrs") return p[1].toIntOrNull()?.coerceIn(0, 3) ?: 0
++        }
++        return 0
++    }
++
++    fun isVrsLine(line: String): Boolean = line.trim().startsWith("vrs ")
++
++    fun writeVrs(gameRoot: String, level: Int): Boolean = runCatching {
++        val f = File(gameRoot, RULES_FILE)
++        val lines = (if (f.isFile) f.readLines() else emptyList()).filterNot { isVrsLine(it) }.toMutableList()
++        if (level > 0) lines += "vrs $level"
++        val text = lines.joinToString("\n") + "\n"
++        val tmp = File(gameRoot, "$RULES_FILE.tmp")
++        tmp.writeText(text)
++        if (!tmp.renameTo(f)) { f.writeText(text); tmp.delete() }
++        true
++    }.getOrDefault(false)
++
++    fun listExists(gameRoot: String) = File(gameRoot, LIST_FILE).isFile
++
++    /** Sets one rule: replaces the line of [name] (or adds one); every other line stays as it was. */
++    fun setRate(gameRoot: String, name: String, rate: Int): Boolean = runCatching {
++        val f = File(gameRoot, RULES_FILE)
++        val lines = if (f.isFile) f.readLines().toMutableList() else mutableListOf(
++            "# Machlator (Gato626): <effect> <N>: 1 = every frame, 2 = every other frame, 4 = one frame in four.")
++        var done = false
++        for (i in lines.indices) {
++            val m = ruleLine.matchEntire(lines[i]) ?: continue
++            if (m.groupValues[1] != name) continue
++            if (!done) {
++                lines[i] = "$name $rate"
++                done = true
++            } else {
++                lines[i] = ""  // a second line of the same effect: dropped
++            }
++        }
++        if (!done) lines += "$name $rate"
++        val text = lines.filterIndexed { i, l -> l.isNotEmpty() || i == lines.lastIndex }.joinToString("\n") + "\n"
++        val tmp = File(gameRoot, "$RULES_FILE.tmp")
++        tmp.writeText(text)
++        if (!tmp.renameTo(f)) { f.writeText(text); tmp.delete() }
++        true
++    }.getOrDefault(false)
++}
++
++/** The rows of the "Heavy effects" block (page "Game graphics"). */
++internal object HeavyEffectsPage {
++    val builders: Map<String, OverlayBuilder> = mapOf("heavy_effects" to ::heavy)
++
++    @Suppress("UNUSED_PARAMETER")
++    private fun heavy(h: OverlayHost, item: OverlayItem) {
++        val root = h.facts.gameRoot
++        if (root.isEmpty()) return
++        val list = HeavyEffects.entries(h.facts.gameName, root)
++        val rules = HeavyEffects.readRules(root)
++        if (list.isEmpty()) {
++            h.row(tr("Heavy effects (automatic)", "Тяжёлые эффекты (авто)", "Важкі ефекти (авто)"),
++                if (HeavyEffects.listExists(root))
++                    tr("No heavy compute effect measured yet: play a little and open this page again.",
++                        "Тяжёлых эффектов пока не найдено: поиграйте немного и откройте снова.",
++                        "Важких ефектів ще не знайдено: пограйте трохи й відкрийте знову.")
++                else
++                    tr("Turn on \"Performance diagnostics\" (Debug), play for 10 seconds and open this page again: " +
++                        "the heaviest effects of the game appear here.",
++                        "Включите «Диагностика производительности» (Отладка), поиграйте 10 секунд и откройте снова.",
++                        "Увімкніть «Діагностика продуктивності» (Налагодження), пограйте 10 секунд і відкрийте знову."))
++            return
++        }
++        h.row(tr("Heavy effects (automatic)", "Тяжёлые эффекты (авто)", "Важкі ефекти (авто)"),
++            tr("Measured in this game. Half / A quarter run an effect less often: more FPS, but it may flicker or lag " +
++                "behind. If something looks wrong, set it back to Full.",
++                "Измерено в этой игре. Половина / Четверть: больше FPS, но эффект может мерцать. " +
++                    "Если что-то не так, верните «Полный».",
++                "Виміряно в цій грі. Половина / Чверть: більше FPS, але ефект може мерехтіти. " +
++                    "Якщо щось не так, поверніть «Повний»."))
++        restoreRow(h, tr("Puts every effect of this list back to Full.", "Все эффекты списка снова «Полный».",
++            "Усі ефекти списку знову «Повний».")) { HeavyEffects.resetAll(h.facts.gameName, root) }
++        for (e in list.take(8)) {
++            val cur = rules[e.name] ?: 1
++            val idx = HeavyEffects.rates.indexOf(cur).let { if (it < 0) 0 else it }
++            val cost = e.ms?.let { String.format(java.util.Locale.US, "%.1f ms", it) }
++                ?: tr("not timed while skipped", "не измеряется при пропуске", "не вимірюється при пропуску")
++            lateinit var sel: OverlaySelect
++            sel = h.selectRow(e.name, cost, HeavyEffects.rates.map { ControlTuning.rateLabel(it) }, idx) { i ->
++                if (!HeavyEffects.setRate(root, e.name, HeavyEffects.rates[i])) {
++                    sel.row.sub(tr("Could not write ${HeavyEffects.RULES_FILE} in the game folder.",
++                        "Не удалось записать ${HeavyEffects.RULES_FILE} в папку игры.",
++                        "Не вдалося записати ${HeavyEffects.RULES_FILE} у теку гри."), Ui.DANGER)
++                }
++            }
++        }
++    }
++}
++
++/** Gato626 build: a "Restore defaults" row; [reset] writes the defaults, then the page is drawn again. */
++internal fun restoreRow(h: OverlayHost, sub: String, reset: () -> Boolean) {
++    val b = h.ui.ghost(tr("Restore", "Сбросить", "Скинути"), Ui.ACCENT) {
++        val ok = reset()
++        h.toast(if (ok) tr("Defaults restored", "Настройки по умолчанию восстановлены", "Типові налаштування відновлено")
++            else tr("Could not write the file in the game folder", "Не удалось записать файл в папку игры",
++                "Не вдалося записати файл у теку гри"))
++        h.rebuild()
++    }
++    h.row(tr("Restore defaults", "Сбросить настройки", "Скинути налаштування"), sub, b)
++}
++
++/** Gato626 build: "Shading quality (VRS)" for any game: fewer pixel shader runs in the game's passes. */
++internal object VrsPage {
++    val builders: Map<String, OverlayBuilder> = mapOf("vrs" to ::vrs)
++
++    @Suppress("UNUSED_PARAMETER")
++    private fun vrs(h: OverlayHost, item: OverlayItem) {
++        val root = h.facts.gameRoot
++        if (root.isEmpty()) return
++        val labels = listOf(tr("Off", "Выкл", "Вимк"), tr("Light (2x1)", "Лёгкое (2x1)", "Легке (2x1)"),
++            tr("Medium (2x2)", "Среднее (2x2)", "Середнє (2x2)"), tr("Strong", "Сильное", "Сильне"))
++        lateinit var sel: OverlaySelect
++        sel = h.selectRow(tr("Shading quality (VRS)", "Качество затенения (VRS)", "Якість затінення (VRS)"),
++            tr("Shades blocks of pixels at once in the game's own passes (not the HUD): more FPS in pixel-heavy " +
++                "scenes, a softer picture. Changes within 2 s.",
++                "Затеняет блоки пикселей сразу (кроме интерфейса): больше FPS, картинка мягче. Применяется за 2 с.",
++                "Затінює блоки пікселів одразу (крім інтерфейсу): більше FPS, картинка м'якша. Діє за 2 с."),
++            labels, HeavyEffects.readVrs(root)) { i ->
++            if (!HeavyEffects.writeVrs(root, i)) {
++                sel.row.sub(tr("Could not write ${HeavyEffects.RULES_FILE} in the game folder.",
++                    "Не удалось записать ${HeavyEffects.RULES_FILE} в папку игры.",
++                    "Не вдалося записати ${HeavyEffects.RULES_FILE} у теку гри."), Ui.DANGER)
++            }
++        }
++    }
++}
+diff --git a/android-app/src/main/kotlin/com/K1rAQu/Machlator/OverlayModel.kt b/android-app/src/main/kotlin/com/K1rAQu/Machlator/OverlayModel.kt
+index a2767f9..2b960ec 100644
+--- a/android-app/src/main/kotlin/com/K1rAQu/Machlator/OverlayModel.kt
++++ b/android-app/src/main/kotlin/com/K1rAQu/Machlator/OverlayModel.kt
+@@ -43,6 +43,8 @@ class OverlayFacts(
+     val version: String = "",
+     val logPath: String = "",
+     val gameName: String = "",
++    /** The game's folder (Gato626 build: the RE Village options are kept in a file there). */
++    val gameRoot: String = "",
+     /** The launcher's debug mode is on for this run: Debug-only tools (frame probe, FSR 4) are offered. */
+     val debugMode: Boolean = false,
+     /** The launcher searched the game's files for MetalFX (MetalFxProbe); false = not yet. */
+@@ -127,6 +129,13 @@ object OverlayModel {
+         OverlayItem("own_gamepad", X, shown = { GameProfiles.hasOwnGamepadSwitch(it.profileId) }),
+         OverlayItem("gfx_groups", X, shown = { GameProfiles.hasGraphicsGroups(it.profileId) }),
+         OverlayItem("population", X, shown = { GameProfiles.hasPopulation(it.profileId) }),
++        // Gato626 build: Resident Evil Village (no engine profile): effect rates and GPU waits, machlator_dispatch_skip.txt.
++        OverlayItem("re8_tuning", X, shown = { Re8Tuning.isRe8(it.gameName, it.gameRoot) }),
++        // Gato626 build: Control: effect rates, machlator_dispatch_skip.txt.
++        OverlayItem("control_tuning", X, shown = { ControlTuning.isControl(it.gameName, it.gameRoot) }),
++        // Gato626 build: any game: its heaviest compute effects, measured (machlator_heavy_effects.txt).
++        OverlayItem("vrs", X, shown = { it.gameRoot.isNotEmpty() }),
++        OverlayItem("heavy_effects", X, shown = { it.gameRoot.isNotEmpty() }),
+         // Service things.
+         OverlayItem("hud_pipelines", D),
+         OverlayItem("wait_for_shaders", D, shown = { it.debugMode }),
+diff --git a/android-app/src/main/kotlin/com/K1rAQu/Machlator/OverlayPages.kt b/android-app/src/main/kotlin/com/K1rAQu/Machlator/OverlayPages.kt
+index 6da2aad..016ce8f 100644
+--- a/android-app/src/main/kotlin/com/K1rAQu/Machlator/OverlayPages.kt
++++ b/android-app/src/main/kotlin/com/K1rAQu/Machlator/OverlayPages.kt
+@@ -18,7 +18,8 @@ typealias OverlayBuilder = (OverlayHost, OverlayItem) -> Unit
+ object OverlayPages {
+     private val builders: Map<String, OverlayBuilder> =
+         GamePage.builders + PicturePage.builders + PerformancePage.builders + ControlsPage.builders +
+-            GameGraphicsPage.builders + DebugPage.builders
++            GameGraphicsPage.builders + DebugPage.builders + Re8TuningPage.builders + ControlTuningPage.builders +
++            HeavyEffectsPage.builders + VrsPage.builders
+ 
+     /** Fills [into] with the block of [section] from the settings as they are now; [widthPx]: the page's width. */
+     fun build(h: OverlayHost, section: OverlaySection, into: LinearLayout, widthPx: Int) {
+diff --git a/android-app/src/main/kotlin/com/K1rAQu/Machlator/OverlayRows.kt b/android-app/src/main/kotlin/com/K1rAQu/Machlator/OverlayRows.kt
+index 7bb9c97..16e7b9c 100644
+--- a/android-app/src/main/kotlin/com/K1rAQu/Machlator/OverlayRows.kt
++++ b/android-app/src/main/kotlin/com/K1rAQu/Machlator/OverlayRows.kt
+@@ -168,8 +168,22 @@ fun OverlayHost.selectRow(
+         list.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+         popup.width = maxOf(field.width, list.measuredWidth + dp(2), dp(180))
+-        popup.height = if (list.measuredHeight > dp(320)) dp(320) else ViewGroup.LayoutParams.WRAP_CONTENT
+-        popup.showAsDropDown(field, 0, dp(4), Gravity.END)
++        // Gato626 build: a fixed height, and the list opens above the field when there is no room under it (rows at
++        // the bottom of a long page got a squashed list nobody could choose from, 2026-12-15).
++        val want = minOf(list.measuredHeight + dp(10), dp(320))
++        val loc = IntArray(2)
++        field.getLocationInWindow(loc)
++        val winH = field.rootView.height
++        val below = winH - (loc[1] + field.height) - dp(8)
++        val above = loc[1] - dp(8)
++        val h = when {
++            want <= below -> want
++            above > below -> minOf(want, above)
++            else -> maxOf(below, dp(48))
++        }
++        popup.height = h
++        val up = want > below && above > below
++        popup.showAsDropDown(field, 0, if (up) -(field.height + h + dp(4)) else dp(4), Gravity.END)
+     }
+     fill = {
+         value.text = options.getOrNull(current) ?: ""
+diff --git a/android-app/src/main/kotlin/com/K1rAQu/Machlator/Re8Tuning.kt b/android-app/src/main/kotlin/com/K1rAQu/Machlator/Re8Tuning.kt
+new file mode 100644
+index 0000000..0bf0918
+--- /dev/null
++++ b/android-app/src/main/kotlin/com/K1rAQu/Machlator/Re8Tuning.kt
+@@ -0,0 +1,159 @@
++package com.K1rAQu.Machlator
++
++import java.io.File
++
++/**
++ * Gato626 build: the Resident Evil Village options of the "Game graphics" page. They are the rules of
++ * <game folder>/machlator_dispatch_skip.txt, which the runtime reads again every 2 s while the game runs
++ * (runtime/graphics/metal/metal_runtime_rec_draw_dispatch.inl, dispatch_skip): a change applies at once, and the
++ * choices live in the game's folder, so they survive a reinstall of the app.
++ *
++ * Measured on a Galaxy A55 (Xclipse 530, RADV) in the village, 2026-12-13/14:
++ *  - CalculateGpuRibbonLighting: lighting of particles (snow, smoke), ~7 ms a frame at full rate;
++ *  - EmitCS: creation of new particles; at half rate fewer particles live and every particle pass gets lighter;
++ *  - IndirectIlluminationCS: ~2.3 ms; at half rate the textures around the player flicker a little;
++ *  - InjectShadedVolumeDataCS: fog and the sky, ~5 ms; at half rate the sky flickers;
++ *  - "nobarrier" rules: no compute -> compute barrier between dispatches of the same culling / particle function in a
++ *    row (barriers fell from ~911 to ~169 a frame, nothing visible changed).
++ * Lines this page does not manage (env, maxdeltatime, other rules) are kept as they are.
++ */
++object Re8Tuning {
++    const val FILE_NAME = "machlator_dispatch_skip.txt"
++
++    class Effect(val name: String, val titleEn: String, val titleRu: String, val hintEn: String, val hintRu: String,
++                 val rates: List<Int>, val default: Int)
++
++    val effects: List<Effect> = listOf(
++        Effect("CalculateGpuRibbonLighting", "Particle lighting", "Освещение частиц",
++            "Light on snow, smoke and sparks (about 7 ms a frame at full rate).",
++            "Свет на снеге, дыме и искрах (около 7 мс на кадр в полном режиме).", listOf(1, 2, 4), 4),
++        Effect("EmitCS", "New particles", "Новые частицы",
++            "Half: fewer snowflakes and less smoke, and every particle pass gets lighter.",
++            "Половина: меньше снега и дыма, все проходы частиц легче.", listOf(1, 2), 2),
++        Effect("IndirectIlluminationCS", "Indirect lighting", "Непрямое освещение",
++            "About 2 ms. Half: textures around the player may flicker a little.",
++            "Около 2 мс. Половина: текстуры вокруг игрока могут слегка мерцать.", listOf(1, 2), 1),
++        Effect("InjectShadedVolumeDataCS", "Fog and sky", "Туман и небо",
++            "About 5 ms. Half: the sky flickers.", "Около 5 мс. Половина: небо мерцает.", listOf(1, 2), 1),
++        Effect("UpdateCS", "Particle update", "Обновление частиц",
++            "A quarter was part of the smooth Galaxy A55 setup.", "Четверть входила в плавную настройку Galaxy A55.", listOf(1, 2, 4), 4),
++        Effect("CS_MiniClusterFrustumTest", "Culling test", "Проверка отсечения",
++            "A quarter was part of the smooth Galaxy A55 setup.", "Четверть входила в плавную настройку Galaxy A55.", listOf(1, 2, 4), 4),
++        Effect("CS_MiniClusterCompaction", "Culling compaction", "Уплотнение отсечения",
++            "A quarter was part of the smooth Galaxy A55 setup.", "Четверть входила в плавную настройку Galaxy A55.", listOf(1, 2, 4), 4),
++        Effect("PostUpdateRibbonLengthCS", "Ribbon length", "Длина лент",
++            "A quarter was part of the smooth Galaxy A55 setup.", "Четверть входила в плавную настройку Galaxy A55.", listOf(1, 2, 4), 4),
++        Effect("IntegrateCS", "Particle integration", "Интеграция частиц",
++            "A quarter was part of the smooth Galaxy A55 setup.", "Четверть входила в плавную настройку Galaxy A55.", listOf(1, 2, 4), 4),
++    )
++
++    /** The functions whose back-to-back dispatches run without a barrier when "GPU waits" is on. */
++    val noBarrier: List<String> = listOf("UpdateCS", "EmitCS", "CalculateGpuRibbonLighting", "CS_MiniClusterFrustumTest",
++        "CS_MiniClusterCompaction", "CS_InstancingCompaction", "CS_DrawIndirectArgumentFill")
++
++    fun rateLabel(r: Int): String = when (r) {
++        1 -> tr("Full", "Полный", "Повний")
++        2 -> tr("Half", "Половина", "Половина")
++        4 -> tr("A quarter", "Четверть", "Чверть")
++        0 -> tr("Off", "Выкл", "Вимк")
++        else -> "1/$r"
++    }
++
++    /** RE Village is the game of this run: its name, or its .app in the game folder. */
++    fun isRe8(gameName: String, gameRoot: String): Boolean =
++        gameName.contains("Resident Evil Village", ignoreCase = true) ||
++            (gameRoot.isNotEmpty() && File(gameRoot, "Resident Evil Village.app").isDirectory)
++
++    class State(val rates: MutableMap<String, Int>, var noBarrierOn: Boolean, val other: MutableList<String>)
++
++    fun read(gameRoot: String): State {
++        val rates = effects.associate { it.name to it.default }.toMutableMap()
++        var nb = true
++        val other = ArrayList<String>()
++        val f = File(gameRoot, FILE_NAME)
++        if (f.isFile) {
++            val nbSeen = HashSet<String>()
++            for (raw in runCatching { f.readLines() }.getOrDefault(emptyList())) {
++                val line = raw.substringBefore('#').trim()
++                val parts = line.split(Regex("\\s+")).filter { it.isNotEmpty() }
++                when {
++                    parts.size == 2 && parts[0] == "nobarrier" && parts[1] in noBarrier -> nbSeen += parts[1]
++                    parts.size == 2 && effects.any { it.name == parts[0] } && parts[1].toIntOrNull() != null ->
++                        rates[parts[0]] = parts[1].toInt()
++                    raw.isBlank() || raw.trimStart().startsWith("#") -> {}
++                    raw.trim() in other -> {}
++                    else -> other += raw
++                }
++            }
++            nb = nbSeen.isNotEmpty()
++        }
++        return State(rates, nb, other)
++    }
++
++    /** Writes the file: this page's rules, then every other line as it was. False when it could not be written. */
++    fun write(gameRoot: String, s: State): Boolean {
++        val sb = StringBuilder()
++        sb.append("# Machlator (Gato626) - Resident Evil Village. Changed from the in-game panel; read again every 2 s.\n")
++        sb.append("# <effect> <N>: 1 = every frame, 2 = every other frame, 4 = one frame in four, 0 = never.\n")
++        for (e in effects) sb.append(e.name).append(' ').append(s.rates[e.name] ?: e.default).append('\n')
++        if (s.noBarrierOn) for (n in noBarrier) sb.append("nobarrier ").append(n).append('\n')
++        for (o in s.other) sb.append(o).append('\n')
++        return runCatching {
++            val f = File(gameRoot, FILE_NAME)
++            val tmp = File(gameRoot, "$FILE_NAME.tmp")
++            tmp.writeText(sb.toString())
++            if (!tmp.renameTo(f)) { f.writeText(sb.toString()); tmp.delete() }
++            true
++        }.getOrDefault(false)
++    }
++}
++
++/** The rows of the RE Village block (page "Game graphics"). */
++internal object Re8TuningPage {
++    val builders: Map<String, OverlayBuilder> = mapOf("re8_tuning" to ::tuning)
++
++    @Suppress("UNUSED_PARAMETER")
++    private fun tuning(h: OverlayHost, item: OverlayItem) {
++        val root = h.facts.gameRoot
++        val st = Re8Tuning.read(root)
++        fun save(row: OverlayRow?) {
++            if (!Re8Tuning.write(root, st)) {
++                row?.sub(tr("Could not write ${Re8Tuning.FILE_NAME} in the game folder.",
++                    "Не удалось записать ${Re8Tuning.FILE_NAME} в папку игры.",
++                    "Не вдалося записати ${Re8Tuning.FILE_NAME} у теку гри."), Ui.DANGER)
++            }
++        }
++        for (e in Re8Tuning.effects) {
++            val cur = st.rates[e.name] ?: e.default
++            val idx = e.rates.indexOf(cur).let { if (it < 0) e.rates.indexOf(e.default) else it }
++            lateinit var row: OverlayRow
++            row = h.selectRow(tr(e.titleEn, e.titleRu, e.titleEn), tr(e.hintEn, e.hintRu, e.hintEn),
++                e.rates.map { Re8Tuning.rateLabel(it) }, idx) { i ->
++                st.rates[e.name] = e.rates[i]
++                save(row)
++            }.row
++        }
++        lateinit var nbRow: OverlayRow
++        nbRow = h.switchRow(tr("Fewer GPU waits", "Меньше ожиданий GPU", "Менше очікувань GPU"),
++            tr("Repeated culling and particle passes run together instead of one after another. Nothing visible " +
++                "changes; turn it off if objects vanish or particles glitch.",
++                "Повторяющиеся проходы отсечения и частиц идут вместе, а не по очереди. Внешне ничего не меняется; " +
++                    "выключите, если пропадают объекты или глючат частицы.",
++                "Repeated culling and particle passes run together instead of one after another."),
++            st.noBarrierOn) { on ->
++            st.noBarrierOn = on
++            save(nbRow)
++        }.first
++        restoreRow(h, tr("Back to the settings this build starts with (also puts the heavy effects of the list " +
++            "back to Full and turns VRS off). Use it when something flickers or the FPS got worse.",
++            "Вернуть исходные настройки сборки (и тяжёлые эффекты списка снова «Полный»).",
++            "Повернути початкові налаштування збірки (і важкі ефекти списку знову «Повний»).")) {
++            for (e in Re8Tuning.effects) st.rates[e.name] = e.default
++            st.noBarrierOn = true
++            st.other.removeAll { HeavyEffects.isVrsLine(it) }
++            Re8Tuning.write(root, st)
++        }
++        // A first open writes the defaults, so the runtime has the rules from the start.
++        if (!java.io.File(root, Re8Tuning.FILE_NAME).isFile) save(null)
++    }
++}
+diff --git a/runtime/frameworks/av_media.cpp b/runtime/frameworks/av_media.cpp
+index 8205dbd..eedebd8 100644
+--- a/runtime/frameworks/av_media.cpp
++++ b/runtime/frameworks/av_media.cpp
+@@ -16,6 +16,7 @@
+ #include <unistd.h>
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <chrono>
+ #include <cmath>
+ #include <cstring>
+@@ -270,6 +271,22 @@ bool feed_decoder(AMediaCodec* codec, AMediaExtractor* ex, bool* input_eos) {
+     return true;
+ }
+ 
++// Video decoder: Android's own software decoder (c2.android.*) first. The Samsung Exynos hardware decoder hands
++// out pictures in a vendor colour format whose AImage planes are not fully mapped (Galaxy A55: SIGSEGV reading luma
++// row ~410 of 1080 although the plane length says 1080 rows). Movies are short and 1080p30 decodes fine in software.
++AMediaCodec* create_video_decoder(const std::string& mime) {
++    const char* sw = nullptr;
++    if (mime == "video/avc") sw = "c2.android.avc.decoder";
++    else if (mime == "video/hevc") sw = "c2.android.hevc.decoder";
++    else if (mime == "video/x-vnd.on2.vp9") sw = "c2.android.vp9.decoder";
++    else if (mime == "video/x-vnd.on2.vp8") sw = "c2.android.vp8.decoder";
++    else if (mime == "video/av01") sw = "c2.android.av1.decoder";
++    if (sw) {
++        if (AMediaCodec* c = AMediaCodec_createCodecByName(sw)) return c;
++    }
++    return AMediaCodec_createDecoderByType(mime.c_str());
++}
++
+ std::shared_ptr<VideoFrame> new_frame(int w, int h, int64_t pts) {
+     auto f = std::make_shared<VideoFrame>();
+     f->width = w;
+@@ -310,10 +327,32 @@ std::shared_ptr<VideoFrame> frame_from_image(AImage* img, int w, int h, int64_t
+     auto f = new_frame(w & ~1, h & ~1, pts);
+     w = f->width;
+     h = f->height;
+-    for (int y = 0; y < h; ++y) std::memcpy(f->plane(0) + f->y_stride * y, p[0] + static_cast<size_t>(row[0]) * y, w);
++    // Copy only what the planes really hold (AImage_getPlaneData's length): some decoders (Samsung Exynos c2 with a
++    // vendor colour format) hand out planes shorter than height x row stride, and reading past them is SIGSEGV.
++    // Rows a plane does not hold are left black (luma 16, chroma 128) instead.
++    auto rows_in = [](int len_bytes, int32_t row_stride, size_t need) -> int {
++        if (len_bytes <= 0 || static_cast<size_t>(len_bytes) < need) return 0;
++        if (row_stride <= 0) return 1;
++        return static_cast<int>((static_cast<size_t>(len_bytes) - need) / static_cast<size_t>(row_stride)) + 1;
++    };
++    const int y_rows = std::min(h, rows_in(len[0], row[0], static_cast<size_t>(w)));
++    for (int y = 0; y < y_rows; ++y)
++        std::memcpy(f->plane(0) + f->y_stride * y, p[0] + static_cast<size_t>(row[0]) * y, w);
++    for (int y = y_rows; y < h; ++y) std::memset(f->plane(0) + f->y_stride * y, 16, w);
+     uint8_t* uv = f->plane(1);
+     const bool nv12 = pix[1] == 2 && pix[2] == 2 && p[2] == p[1] + 1 && row[1] == row[2];
+-    for (int y = 0; y < h / 2; ++y) {
++    int c_rows;
++    if (nv12) {
++        // One interleaved CbCr run: U at p[1], V one byte later; the run ends where the longer of the two planes ends.
++        const uint8_t* end = std::max(p[1] + len[1], p[2] + len[2]);
++        c_rows = rows_in(static_cast<int>(end - p[1]), row[1], static_cast<size_t>(w));
++    } else {
++        const size_t last_u = static_cast<size_t>(std::max(0, w / 2 - 1)) * static_cast<size_t>(std::max(pix[1], 1)) + 1;
++        const size_t last_v = static_cast<size_t>(std::max(0, w / 2 - 1)) * static_cast<size_t>(std::max(pix[2], 1)) + 1;
++        c_rows = std::min(rows_in(len[1], row[1], last_u), rows_in(len[2], row[2], last_v));
++    }
++    c_rows = std::min(c_rows, h / 2);
++    for (int y = 0; y < c_rows; ++y) {
+         uint8_t* d = uv + f->uv_stride * y;
+         const uint8_t* u = p[1] + static_cast<size_t>(row[1]) * y;
+         if (nv12) {
+@@ -326,6 +365,14 @@ std::shared_ptr<VideoFrame> frame_from_image(AImage* img, int w, int h, int64_t
+             d[2 * x + 1] = v[x * pix[2]];
+         }
+     }
++    for (int y = c_rows; y < h / 2; ++y) std::memset(uv + f->uv_stride * y, 128, w);
++    if (y_rows < h || c_rows < h / 2) {
++        static std::atomic<bool> told{false};
++        if (!told.exchange(true))
++            MLR_LOGW(kTag, "movie: decoder image %dx%d format 0x%x holds %d of %d luma rows and %d of %d chroma rows "
++                           "(plane lengths %d/%d/%d, row strides %d/%d/%d): the rest is left black",
++                     iw, ih, ifmt, y_rows, h, c_rows, h / 2, len[0], len[1], len[2], row[0], row[1], row[2]);
++    }
+     return f;
+ }
+ 
+@@ -557,7 +604,7 @@ MediaInfo probe(const MediaLocation& where, const std::shared_ptr<std::atomic<bo
+     info.video_fourcc = fourcc_for_mime(info.video_mime);
+ 
+     // A decoder for it.
+-    AMediaCodec* dec = AMediaCodec_createDecoderByType(info.video_mime.c_str());
++    AMediaCodec* dec = create_video_decoder(info.video_mime);
+     if (!dec) {
+         info.error = "no decoder for " + info.video_mime;
+         return info;
+@@ -798,7 +845,7 @@ void Playback::video_thread() {
+         MLR_LOGE(kTag, "movie '%s': video track not opened (%s): no pictures", path_.c_str(), err.c_str());
+         return idle();
+     }
+-    AMediaCodec* codec = AMediaCodec_createDecoderByType(info_.video_mime.c_str());
++    AMediaCodec* codec = create_video_decoder(info_.video_mime);
+     // To an AImageReader first (YUV_420_888 hands out any decoder's layout through its plane strides); decoders that
+     // cannot draw into one decode to byte buffers.
+     AImageReader* reader = nullptr;
+@@ -812,7 +859,7 @@ void Playback::video_thread() {
+         if (reader) AImageReader_delete(reader);
+         reader = nullptr;
+         AMediaCodec_delete(codec);
+-        codec = AMediaCodec_createDecoderByType(info_.video_mime.c_str());
++        codec = create_video_decoder(info_.video_mime);
+         AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_COLOR_FORMAT, 21);  // COLOR_FormatYUV420SemiPlanar
+         if (codec && AMediaCodec_configure(codec, fmt, nullptr, nullptr, 0) != AMEDIA_OK) {
+             AMediaCodec_delete(codec);
+@@ -858,7 +905,7 @@ void Playback::video_thread() {
+             reader = nullptr;
+             to_surface = false;
+             AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_COLOR_FORMAT, 21);  // COLOR_FormatYUV420SemiPlanar
+-            codec = AMediaCodec_createDecoderByType(info_.video_mime.c_str());
++            codec = create_video_decoder(info_.video_mime);
+             if (!codec || AMediaCodec_configure(codec, fmt, nullptr, nullptr, 0) != AMEDIA_OK ||
+                 AMediaCodec_start(codec) != AMEDIA_OK) {
+                 MLR_LOGE(kTag, "movie: the decoder did not start to byte buffers either: no pictures");
+@@ -1298,7 +1345,7 @@ struct TrackDecoder::Impl {
+         return false;
+     }
+     bool start_video_codec(bool surface) {
+-        codec = AMediaCodec_createDecoderByType(info.video_mime.c_str());
++        codec = create_video_decoder(info.video_mime);
+         if (!codec) return false;
+         to_surface = false;
+         if (surface) {
+@@ -1310,7 +1357,7 @@ struct TrackDecoder::Impl {
+                 return true;
+             }
+             close_codec();
+-            codec = AMediaCodec_createDecoderByType(info.video_mime.c_str());
++            codec = create_video_decoder(info.video_mime);
+             if (!codec) return false;
+         }
+         AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_COLOR_FORMAT, 21);  // COLOR_FormatYUV420SemiPlanar
+diff --git a/runtime/frameworks/frameworks_appkit_extra.inl b/runtime/frameworks/frameworks_appkit_extra.inl
+index 5a640cb..2cc4724 100644
+--- a/runtime/frameworks/frameworks_appkit_extra.inl
++++ b/runtime/frameworks/frameworks_appkit_extra.inl
+@@ -689,6 +689,64 @@ void register_appkit_files_and_images(loader::SymbolResolver& resolver) {
+         const off_t o = (fh && fh->fd >= 0) ? ::lseek(fh->fd, 0, SEEK_CUR) : -1;
+         return o < 0 ? 0 : uint64_t(o);
+     });
++    // The macOS 10.15 calls with an NSError** (Gato626 build; Sniper Elite 4 reads its .asr archives with them):
++    // missing, the reads came back nil and the game used whatever was in its buffer. Failures answer NO / nil, with
++    // the error pointer left nil.
++    M(fhc, "seekToOffset:error:", +[](FileHandleObj* fh, SEL, uint64_t o, void** err) -> bool {
++        if (err) *err = nullptr;
++        return fh && fh->fd >= 0 && ::lseek(fh->fd, off_t(o), SEEK_SET) >= 0;
++    });
++    M(fhc, "seekToEndReturningOffset:error:", +[](FileHandleObj* fh, SEL, uint64_t* out, void** err) -> bool {
++        if (err) *err = nullptr;
++        const off_t o = (fh && fh->fd >= 0) ? ::lseek(fh->fd, 0, SEEK_END) : -1;
++        if (o < 0) return false;
++        if (out) *out = uint64_t(o);
++        return true;
++    });
++    M(fhc, "getOffset:error:", +[](FileHandleObj* fh, SEL, uint64_t* out, void** err) -> bool {
++        if (err) *err = nullptr;
++        const off_t o = (fh && fh->fd >= 0) ? ::lseek(fh->fd, 0, SEEK_CUR) : -1;
++        if (o < 0) return false;
++        if (out) *out = uint64_t(o);
++        return true;
++    });
++    M(fhc, "readDataUpToLength:error:", +[](FileHandleObj* fh, SEL, uint64_t n, void** err) -> void* {
++        if (err) *err = nullptr;
++        if (!fh || fh->fd < 0) return nullptr;
++        return objc::autorelease_object(file_handle_read(fh, n, false));
++    });
++    M(fhc, "readDataToEndOfFileAndReturnError:", +[](FileHandleObj* fh, SEL, void** err) -> void* {
++        if (err) *err = nullptr;
++        if (!fh || fh->fd < 0) return nullptr;
++        return objc::autorelease_object(file_handle_read(fh, SIZE_MAX, false));
++    });
++    M(fhc, "writeData:error:", +[](FileHandleObj* fh, SEL, CFDataObj* d, void** err) -> bool {
++        if (err) *err = nullptr;
++        if (!fh || fh->fd < 0) return false;
++        if (!d) return true;
++        size_t off = 0;
++        while (off < d->bytes.size()) {
++            const ssize_t w = ::write(fh->fd, d->bytes.data() + off, d->bytes.size() - off);
++            if (w < 0 && errno == EINTR) continue;
++            if (w <= 0) return false;
++            off += size_t(w);
++        }
++        return true;
++    });
++    M(fhc, "truncateAtOffset:error:", +[](FileHandleObj* fh, SEL, uint64_t o, void** err) -> bool {
++        if (err) *err = nullptr;
++        return fh && fh->fd >= 0 && ::ftruncate(fh->fd, off_t(o)) == 0 && ::lseek(fh->fd, off_t(o), SEEK_SET) >= 0;
++    });
++    M(fhc, "synchronizeAndReturnError:", +[](FileHandleObj* fh, SEL, void** err) -> bool {
++        if (err) *err = nullptr;
++        return fh && fh->fd >= 0 && ::fsync(fh->fd) == 0;
++    });
++    M(fhc, "closeAndReturnError:", +[](FileHandleObj* fh, SEL, void** err) -> bool {
++        if (err) *err = nullptr;
++        if (fh && fh->fd >= 0) ::close(fh->fd);
++        if (fh) fh->fd = -1;
++        return true;
++    });
+     M(fhc, "setReadabilityHandler:", +[](FileHandleObj* fh, SEL, void* block) {
+         if (block) MLR_LOGW(kTag, "-[NSFileHandle setReadabilityHandler:] on fd %d: not supported, the handler is never called", fh ? fh->fd : -1);
+     });
+diff --git a/runtime/frameworks/frameworks_core.cpp b/runtime/frameworks/frameworks_core.cpp
+index 838931f..32e1ddd 100644
+--- a/runtime/frameworks/frameworks_core.cpp
++++ b/runtime/frameworks/frameworks_core.cpp
+@@ -4373,6 +4373,11 @@ void register_framework_shims(loader::SymbolResolver& resolver) {
+     objc::register_method(g_cls_nsnotification_center, "removeObserver:name:object:", reinterpret_cast<objc::IMP>(&nsnc_removeObserver));
+ 
+     g_cls_nsapp = objc::register_class("NSApplication", nsobj);
++    // The delegate's launch callbacks get NSApp where AppKit passes an NSNotification whose -object is NSApp
++    // (nsapp_finishLaunching). -object on NSApp answers NSApp, so [notification object] is right (Sniper Elite 4).
++    objc::register_method(g_cls_nsapp, "object", reinterpret_cast<objc::IMP>(+[](objc::ObjcObject* self, objc::SEL) -> void* {
++        return self;
++    }));
+     objc::register_class_method(g_cls_nsapp, "sharedApplication", reinterpret_cast<objc::IMP>(&nsapp_sharedApplication));
+     objc::register_method(g_cls_nsapp, "setDelegate:", reinterpret_cast<objc::IMP>(&nsapp_setDelegate));
+     objc::register_method(g_cls_nsapp, "delegate", reinterpret_cast<objc::IMP>(&nsapp_delegate));
+@@ -4418,6 +4423,8 @@ void register_framework_shims(loader::SymbolResolver& resolver) {
+     objc::register_class_method(g_cls_nsscreen, "mainScreen", reinterpret_cast<objc::IMP>(&nsscreen_mainScreen));
+     objc::register_class_method(g_cls_nsscreen, "screens", reinterpret_cast<objc::IMP>(&nsscreen_screens));
+     objc::register_method(g_cls_nsscreen, "frame", reinterpret_cast<objc::IMP>(&nsscreen_frame));
++    // -bounds (Gato626 build; Sniper Elite 4 asks the screen for it, as an NSView would answer): the frame.
++    objc::register_method(g_cls_nsscreen, "bounds", reinterpret_cast<objc::IMP>(&nsscreen_frame));
+     objc::register_method(g_cls_nsscreen, "visibleFrame", reinterpret_cast<objc::IMP>(&nsscreen_frame));
+     objc::register_method(g_cls_nsscreen, "backingScaleFactor", reinterpret_cast<objc::IMP>(&nsscreen_backingScaleFactor));
+     objc::register_method(g_cls_nsscreen, "convertRectToBacking:", reinterpret_cast<objc::IMP>(&nsrect_to_backing));
+@@ -4920,7 +4927,7 @@ void register_framework_shims(loader::SymbolResolver& resolver) {
+         "NSConstantFloatNumber", "NSDate",
+         "NSHTTPURLResponse", "NSMutableURLRequest", "NSOperationQueue", "NSRunLoop",
+         "NSThread", "NSTimer", "NSURLSession", "NSURLSessionConfiguration",
+-        "NSUUID", "NSValue", "NSBezierPath", "NSButton", "NSColor", "NSEvent",
++        "NSUUID", "NSBezierPath", "NSButton", "NSColor", "NSEvent",
+         "NSFont", "NSImage", "NSMenu", "NSScrollView", "NSScroller", "NSTextView",
+         "NSWindowController", "CAMetalDisplayLink",
+         "GCController", "GCDualSenseGamepad", "GCDualShockGamepad",
+@@ -4932,6 +4939,30 @@ void register_framework_shims(loader::SymbolResolver& resolver) {
+     for (const char* cname : extra_classes) {
+         objc::register_class(cname, nsobj);
+     }
++    // NSValue boxing a pointer (Gato626 build). Sniper Elite 4 (Asura) wraps its C++ application object in
++    // +[NSValue valueWithPointer:], adds the NSApplicationDelegate methods to NSValue with class_addMethod and makes
++    // that value NSApp's delegate; the methods read the object back with -pointerValue. With the selector missing the
++    // delegate was nil, -applicationDidFinishLaunching: never ran and the game sat on its loading screen for ever.
++    {
++        struct NSValueObj : objc::ObjcObject {
++            void* ptr;
++        };
++        objc::ObjcClass* nsvalue = objc::register_class("NSValue", nsobj, sizeof(NSValueObj));
++        auto make = +[](objc::ObjcClass* c, objc::SEL, void* p) -> void* {
++            auto* v = static_cast<NSValueObj*>(objc::alloc_object(c ? c : objc::lookup_class("NSValue"), sizeof(NSValueObj)));
++            v->ptr = p;
++            return objc::autorelease_object(v);
++        };
++        objc::register_class_method(nsvalue, "valueWithPointer:", reinterpret_cast<objc::IMP>(make));
++        objc::register_class_method(nsvalue, "valueWithNonretainedObject:", reinterpret_cast<objc::IMP>(make));
++        auto get = +[](NSValueObj* v, objc::SEL) -> void* { return v ? v->ptr : nullptr; };
++        objc::register_method(nsvalue, "pointerValue", reinterpret_cast<objc::IMP>(get));
++        objc::register_method(nsvalue, "nonretainedObjectValue", reinterpret_cast<objc::IMP>(get));
++        objc::register_method(nsvalue, "isEqualToValue:", reinterpret_cast<objc::IMP>(
++            +[](NSValueObj* a, objc::SEL, NSValueObj* b) -> bool { return a && b && a->ptr == b->ptr; }));
++        objc::register_method(nsvalue, "hash", reinterpret_cast<objc::IMP>(
++            +[](NSValueObj* v, objc::SEL) -> uint64_t { return v ? reinterpret_cast<uint64_t>(v->ptr) : 0; }));
++    }
+     // What the game asked for, given back; the mouse's events go to the view without it (the pointer never leaves the window).
+     struct TrackingArea : objc::ObjcObject {
+         NSRect rect;
+diff --git a/runtime/frameworks/frameworks_foundation_more.inl b/runtime/frameworks/frameworks_foundation_more.inl
+index 6c03b06..0314f8b 100644
+--- a/runtime/frameworks/frameworks_foundation_more.inl
++++ b/runtime/frameworks/frameworks_foundation_more.inl
+@@ -2054,6 +2054,52 @@ void register_foundation_more(loader::SymbolResolver& resolver) {
+             release_any(self);
+             return retain_any(fw_msg(g_cls_nsurl, "URLWithString:", s));
+         });
++        // A URL relative to a base (Gato626 build; Sniper Elite 4 builds its save paths with it off the Documents
++        // folder). Nil base: -initWithString:. An absolute string ("scheme://" or "/path") stands alone. Otherwise a
++        // file base is a folder (the URLs of -URLsForDirectory:inDomains: end with "/" on a Mac) and the string, with
++        // its %-escapes decoded, is joined under it; a web base keeps its address up to the last "/".
++        static void* (*const url_relative)(void*, void*) = +[](void* str, void* base) -> void* {
++            if (!str) return nullptr;
++            if (!base) return fw_msg(g_cls_nsurl, "URLWithString:", str);
++            std::string rel = cf_string_utf8(str);
++            if (rel.find("://") != std::string::npos) return fw_msg(g_cls_nsurl, "URLWithString:", str);
++            std::string dec;
++            for (size_t i = 0; i < rel.size(); ++i) {
++                if (rel[i] == '%' && i + 2 < rel.size() && std::isxdigit(static_cast<unsigned char>(rel[i + 1])) &&
++                    std::isxdigit(static_cast<unsigned char>(rel[i + 2]))) {
++                    dec += static_cast<char>(std::stoi(rel.substr(i + 1, 2), nullptr, 16));
++                    i += 2;
++                } else {
++                    dec += rel[i];
++                }
++            }
++            const std::string base_abs = cf_string_utf8(fw_msg(base, "absoluteString"));
++            const bool file_base = base_abs.empty() || base_abs.rfind("file:", 0) == 0 || base_abs[0] == '/';
++            if (file_base) {
++                if (!dec.empty() && dec[0] == '/') return objc::autorelease_object(static_cast<ObjcObject*>(nsurl_fileURLWithPath(g_cls_nsurl, nullptr, make_nsstring(dec))));
++                std::string dir = cf_string_utf8(fw_msg(base, "path"));
++                while (dec.rfind("./", 0) == 0) dec.erase(0, 2);
++                while (dec.rfind("../", 0) == 0) {
++                    dec.erase(0, 3);
++                    const size_t slash = dir.find_last_of('/');
++                    if (slash != std::string::npos && slash > 0) dir.erase(slash);
++                }
++                if (!dir.empty() && dir.back() != '/') dir += '/';
++                return objc::autorelease_object(static_cast<ObjcObject*>(nsurl_fileURLWithPath(g_cls_nsurl, nullptr, make_nsstring(dir + dec))));
++            }
++            std::string joined = base_abs;
++            const size_t slash = joined.find_last_of('/');
++            if (slash != std::string::npos && slash > joined.find("://") + 2) joined.erase(slash + 1);
++            else joined += '/';
++            return fw_msg(g_cls_nsurl, "URLWithString:", make_nsstring(joined + rel));
++        };
++        AM(g_cls_nsurl, "initWithString:relativeToURL:", +[](void* self, SEL, void* s, void* base) -> void* {
++            release_any(self);
++            return retain_any(url_relative(s, base));
++        });
++        ACM(g_cls_nsurl, "URLWithString:relativeToURL:", +[](ObjcClass*, SEL, void* s, void* base) -> void* {
++            return url_relative(s, base);
++        });
+         // The parts of a web address (an NSURL of +URLWithString:; file URLs are paths).
+         static std::string (*const url_part)(const void*, int) = +[](const void* self, int part) -> std::string {
+             const std::string t = cf_string_utf8(self);
+diff --git a/runtime/game/cpu_compat.cpp b/runtime/game/cpu_compat.cpp
+index 1b26ce9..37225ba 100644
+--- a/runtime/game/cpu_compat.cpp
++++ b/runtime/game/cpu_compat.cpp
+@@ -83,18 +83,33 @@ void patch_frint_without_frintts(loader::LoadedImage* img) {
+             if (!host) continue;
+             const size_t n = static_cast<size_t>(sec.size / 4);
+             for (size_t i = 0; i < n; ++i) {
+-                // FRINT32X / FRINT64X (vector, 2S / 4S / 2D): 0 Q 1 01110 0 sz 1 00001 1111o 10 Rn Rd
+-                if ((host[i] & 0xBFBFEC00u) == 0x2E21E800u && !data.covers(host + i)) {
+-                    const auto addr = reinterpret_cast<uintptr_t>(host + i);
+-                    patches.push_back({"frint32x_to_frintx", addr - base, host[i], (host[i] & ~0xF000u) | 0x9000u});
++                const uint32_t w = host[i];
++                if (data.covers(host + i)) continue;
++                const auto addr = reinterpret_cast<uintptr_t>(host + i);
++                // FRINT32X / FRINT64X / FRINT32Z / FRINT64Z (vector, 2S / 4S / 2D): 0 Q U 01110 0 sz 1 00001 1111o 10
++                // Rn Rd. X (U=1) becomes FRINTX (opcode 11001); Z (U=0) becomes FRINTZ (bit 23 set, opcode 11001).
++                if ((w & 0x9FBFEC00u) == 0x0E21E800u) {
++                    const bool x = (w & 0x20000000u) != 0;
++                    const uint32_t nw = ((w & ~0xF000u) | 0x9000u) | (x ? 0u : 0x00800000u);
++                    patches.push_back({x ? "frint32x_to_frintx" : "frint32z_to_frintz", addr - base, w, nw});
++                    continue;
++                }
++                // Gato626 build: the scalar forms (Control's expression.dylib died with SIGILL, log 20261215_003617):
++                // FRINT32Z/32X/64Z/64X Sd|Dd: 0 0 0 11110 0 t 1 0100 z o 10000 Rn Rd (0x1E284000 + ...). X becomes
++                // FRINTX (0x1E274000), Z becomes FRINTZ (0x1E25C000); the type bit (22) and the registers are kept.
++                if ((w & 0xFFBE7C00u) == 0x1E284000u) {
++                    const bool x = (w & 0x8000u) != 0;
++                    const uint32_t nw = (w & 0x004003FFu) | (x ? 0x1E274000u : 0x1E25C000u);
++                    patches.push_back({x ? "frint32x_scalar_to_frintx" : "frint32z_scalar_to_frintz", addr - base, w,
++                                       nw});
+                 }
+             }
+         }
+     }
+     if (patches.empty()) return;
+     const bool ok = apply_patch_group(base, patches.data(), patches.size(), "frint_without_frintts");
+-    MLR_LOGI(kTag, "CPU without FRINTTS: %zu FRINT32X/FRINT64X instructions of the game %s", patches.size(),
+-             ok ? "now run as FRINTX" : "NOT patched (the game will stop with SIGILL when it runs one)");
++    MLR_LOGI(kTag, "CPU without FRINTTS: %zu FRINT32/FRINT64 instructions (vector and scalar) of the game %s", patches.size(),
++             ok ? "now run as FRINTX / FRINTZ" : "NOT patched (the game will stop with SIGILL when it runs one)");
+ #else
+     (void)img;
+ #endif
+diff --git a/runtime/game/game_runner.cpp b/runtime/game/game_runner.cpp
+index 77a5689..879b5f4 100644
+--- a/runtime/game/game_runner.cpp
++++ b/runtime/game/game_runner.cpp
+@@ -126,6 +126,13 @@ __asm__(
+ extern "C" void mlr_call_on_stack(void* arg, void (*fn)(void*), void*) { fn(arg); }
+ #endif
+ 
++// A driver crash while one tessellation pipeline is compiled (Gato626 build): the compile thread sets this to a
++// sigsetjmp buffer around vkCreateGraphicsPipelines, and crash_handler jumps back there instead of ending the game.
++// Sniper Elite 4 on the Xclipse RADV (0.4.12-gato9, log 125006): every mlr-pso-* thread died at one driver PC
++// compiling the game's tessellation pipelines, before the first frame.
++#include <setjmp.h>
++thread_local sigjmp_buf* mlr_pso_recover_jmp = nullptr;
++
+ namespace machlator::darwin {
+ void init_darwin_sys_context(loader::DyldRuntime* dyld, const std::string& exe_path);  // darwin_sysctl_env.cpp
+ }
+@@ -598,6 +605,18 @@ void write_fault_report(int sig, void* info_raw, void* uctx_raw, const char* fol
+     }
+ #endif
+     describe_addr(pc & g_va_mask, "PC: ");
++    // Gato626 build: the instruction a SIGILL stopped on, so a missing CPU feature can be named from the log alone.
++    if (sig == SIGILL) {
++        uintptr_t words[2];
++        const uintptr_t at = (pc & g_va_mask) & ~static_cast<uintptr_t>(0xF);
++        if (crash_probe_read16(at, words)) {
++            uint32_t insn = 0;
++            std::memcpy(&insn, reinterpret_cast<const uint8_t*>(words) + ((pc & g_va_mask) - at), 4);
++            char il[96];
++            std::snprintf(il, sizeof(il), "  instruction at PC: 0x%08x\n", insn);
++            emit_crash_line(il);
++        }
++    }
+     describe_addr(lr & g_va_mask, "LR: ");
+     for (int depth = 0; depth < 24 && fp >= sp && fp < sp + 8ULL * 1024 * 1024 && (fp & 0x7) == 0; ++depth) {
+         uintptr_t frame[2];
+@@ -642,6 +661,12 @@ void write_fault_report(int sig, void* info_raw, void* uctx_raw, const char* fol
+ // report_fault writes the report, and the signal goes on to the action before ours (debuggerd: the tombstone).
+ void crash_handler(int sig, siginfo_t* info, void* uctx_raw) {
+     const int saved_errno = errno;
++    if ((sig == SIGSEGV || sig == SIGBUS || sig == SIGILL || sig == SIGABRT || sig == SIGFPE) && mlr_pso_recover_jmp) {
++        sigjmp_buf* back = mlr_pso_recover_jmp;
++        mlr_pso_recover_jmp = nullptr;
++        errno = saved_errno;
++        siglongjmp(*back, sig);
++    }
+     auto* uc = static_cast<ucontext_t*>(uctx_raw);
+ #if defined(__aarch64__)
+     // A call into the zeroed data slot of an unresolved import (a function the image only took the address of): not
+@@ -979,6 +1004,133 @@ void profile_image(const RunnerConfig& cfg, const loader::LoadedImage& img) {
+     cpu_profiler::add_image(std::move(p));
+ }
+ 
++// Gato626 build: Resident Evil Village (Mac 1.1.x). via.Application (pointer in the global at vm 0x10d074d68) keeps
++// its frame time as floats: +0x24c DeltaTime in 60 Hz frames (get_DeltaTime), +0x254 the frame in ms, +0x258 the frame
++// in seconds, +0x270 MaxDeltaTime (4 frames). Measured 2026-12-14: in gameplay +0x24c stays 2.0 (1/30 s) whatever the
++// frame took, so below 30 fps the game runs slow while audio keeps real time.
++// "re8timefix 1" in <game folder>/machlator_dispatch_skip.txt (an experiment): at every present, while the game is in
++// that fixed mode (the value found is 2.0 or the one written last), DeltaTime and the seconds become the real time
++// since the last present (0.25 .. 4 frames). Logged every 10 s: how often the game had put 2.0 back by the next present
++// (then the write probably comes too late to matter) or kept ours. Also logged once a second: the fields themselves.
++namespace re8 {
++std::atomic<uintptr_t*> g_global{nullptr};
++std::atomic<bool> g_fix_on{false};
++std::atomic<uint64_t> g_found_fixed{0}, g_found_ours{0}, g_found_other{0}, g_written{0};
++std::atomic<uint32_t> g_last_written_bits{0};
++std::atomic<int64_t> g_last_present_ns{0};
++std::atomic<float> g_max_delta{0.0f};
++std::atomic<uint64_t> g_maxd_rewrites{0};  // "re8maxdelta <frames>": +0x270 kept at this (0 = the game's)
++
++int64_t now_ns() {
++    timespec ts{};
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return static_cast<int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
++}
++
++void on_present(uint64_t) {
++    const int64_t t = now_ns();
++    if (const float md = g_max_delta.load(std::memory_order_relaxed); md > 0.0f) {
++        // The game sets MaxDeltaTime to 2 frames (1/30 s) when the gameplay starts (measured 2026-12-14: 4 while
++        // loading, 2 in gameplay): below 30 fps every frame then advances only 1/30 s. Kept at the chosen value.
++        uintptr_t* const* gp0 = reinterpret_cast<uintptr_t* const*>(g_global.load(std::memory_order_relaxed));
++        if (gp0) {
++            const uintptr_t a0 = __atomic_load_n(reinterpret_cast<const uintptr_t*>(gp0), __ATOMIC_ACQUIRE);
++            if (a0 > 0x10000 && (a0 & 3) == 0) {
++                auto* m = reinterpret_cast<volatile float*>(a0 + 0x270);
++                if (*m != md) {
++                    *m = md;
++                    g_maxd_rewrites.fetch_add(1, std::memory_order_relaxed);
++                }
++            }
++        }
++    }
++    const int64_t last = g_last_present_ns.exchange(t, std::memory_order_relaxed);
++    if (!g_fix_on.load(std::memory_order_relaxed) || last == 0) return;
++    uintptr_t* const* gp = reinterpret_cast<uintptr_t* const*>(g_global.load(std::memory_order_relaxed));
++    if (!gp) return;
++    const uintptr_t app = __atomic_load_n(reinterpret_cast<const uintptr_t*>(gp), __ATOMIC_ACQUIRE);
++    if (app <= 0x10000 || (app & 3)) return;
++    auto* dt = reinterpret_cast<volatile float*>(app + 0x24c);
++    auto* sec = reinterpret_cast<volatile float*>(app + 0x258);
++    const float cur = *dt;
++    uint32_t cur_bits;
++    std::memcpy(&cur_bits, const_cast<const float*>(&cur), 4);
++    const bool fixed = cur == 2.0f;
++    const bool ours = cur_bits == g_last_written_bits.load(std::memory_order_relaxed) && cur_bits != 0;
++    if (fixed) g_found_fixed.fetch_add(1, std::memory_order_relaxed);
++    else if (ours) g_found_ours.fetch_add(1, std::memory_order_relaxed);
++    else { g_found_other.fetch_add(1, std::memory_order_relaxed); return; }  // menus: the game's own variable time
++    float frames = static_cast<float>((t - last) / 1e6 / (1000.0 / 60.0));
++    if (frames < 0.25f) frames = 0.25f;
++    if (frames > 4.0f) frames = 4.0f;
++    *dt = frames;
++    *sec = frames / 60.0f;
++    uint32_t bits;
++    std::memcpy(&bits, &frames, 4);
++    g_last_written_bits.store(bits, std::memory_order_relaxed);
++    g_written.fetch_add(1, std::memory_order_relaxed);
++}
++}  // namespace re8
++
++void start_re8_max_delta_fix(const RunnerConfig& cfg, const loader::LoadedImage& img) {
++    static const uint8_t kGetter[16] = {0x68, 0x74, 0x06, 0x90, 0x1f, 0x20, 0x03, 0xd5,
++                                        0x08, 0xb5, 0x46, 0xf9, 0x00, 0x71, 0x42, 0xbd};
++    const auto* getter = static_cast<const uint8_t*>(img.vm_to_host(0x1001e8a74ULL));
++    auto* global = static_cast<uintptr_t*>(img.vm_to_host(0x10d074d68ULL));
++    if (!getter || !global || std::memcmp(getter, kGetter, sizeof(kGetter)) != 0) return;
++    re8::g_global.store(global, std::memory_order_relaxed);
++    gfx::metal::add_present_observer(&re8::on_present);
++    const std::string file = cfg.game_root + "/machlator_dispatch_skip.txt";
++    MLR_LOGI(kTag, "RE Village time probe: build recognised; \"re8timefix 1\" in %s turns the time fix on", file.c_str());
++    std::thread([global, file]() {
++        for (int tick = 1;; ++tick) {
++            std::this_thread::sleep_for(std::chrono::milliseconds(1000));
++            if (tick % 2 == 0) {
++                bool on = false;
++                float maxd = 0.0f;
++                if (FILE* f = std::fopen(file.c_str(), "r")) {
++                    char line[256];
++                    int v = 0;
++                    float x = 0.0f;
++                    while (std::fgets(line, sizeof(line), f)) {
++                        if (std::sscanf(line, " re8timefix %d", &v) == 1) on = v != 0;
++                        if (std::sscanf(line, " re8maxdelta %f", &x) == 1) maxd = x;
++                    }
++                    std::fclose(f);
++                }
++                if (maxd != re8::g_max_delta.exchange(maxd)) {
++                    if (maxd > 0.0f) {
++                        MLR_LOGI(kTag, "RE Village MaxDeltaTime: kept at %.2f frames of 60 Hz (full speed down to %.1f fps)",
++                                 maxd, 60.0f / maxd);
++                    } else {
++                        MLR_LOGI(kTag, "RE Village MaxDeltaTime: the game's own");
++                    }
++                }
++                if (on != re8::g_fix_on.exchange(on)) {
++                    MLR_LOGI(kTag, "RE Village time fix: %s", on ? "ON (real frame time at every present)" : "off");
++                }
++            }
++            if (tick % 10 == 0 && re8::g_max_delta.load() > 0.0f) {
++                MLR_LOGI(kTag, "RE Village MaxDeltaTime 10s: the game set it back %llu time(s)",
++                         static_cast<unsigned long long>(re8::g_maxd_rewrites.exchange(0)));
++            }
++            if (tick % 10 == 0 && re8::g_fix_on.load()) {
++                MLR_LOGI(kTag, "RE Village time fix 10s: presents found 2.0 (the game wrote it again) %llu, found ours "
++                         "%llu, game's own variable time %llu; written %llu",
++                         static_cast<unsigned long long>(re8::g_found_fixed.exchange(0)),
++                         static_cast<unsigned long long>(re8::g_found_ours.exchange(0)),
++                         static_cast<unsigned long long>(re8::g_found_other.exchange(0)),
++                         static_cast<unsigned long long>(re8::g_written.exchange(0)));
++            }
++            const uintptr_t app = __atomic_load_n(global, __ATOMIC_ACQUIRE);
++            if (app <= 0x10000 || (app & 3)) continue;
++            const auto* f = reinterpret_cast<const volatile float*>(app + 0x248);
++            MLR_LOGI(kTag, "RE Village time probe: 248=%.4g 24c=%.4g 250=%.4g 254=%.4g 258=%.4g 270=%.4g", f[0], f[1],
++                     f[2], f[3], f[4], f[10]);
++        }
++    }).detach();
++}
++
+ // Called twice (before the PSO warm-up and again where the game starts, with the test timer): the actions found the
+ // first time are the ones chained to; the host module table is refreshed each time (the Vulkan driver is loaded in
+ // between).
+@@ -1609,6 +1761,21 @@ GamePaths prepare_process(const RunnerConfig& cfg, GameProfile* profile) {
+         // The bundle's launch script (launcher.sh, Launch.sh), read by the launcher as data: its variables, working
+         // folder and arguments. Variables are set in this process (the game's own); DYLD_* ones are logged only: the
+         // runtime's loader finds a game's libraries next to its executable and in its bundle by itself.
++        // Gato626 build: "env NAME=value" lines in <game folder>/machlator_dispatch_skip.txt are set here, before the
++        // Vulkan driver loads (e.g. env RADV_PERFTEST=cswave32).
++        if (FILE* f = std::fopen((cfg.game_root + "/machlator_dispatch_skip.txt").c_str(), "r")) {
++            char line[512];
++            while (std::fgets(line, sizeof(line), f)) {
++                char kv[480] = {};
++                if (std::sscanf(line, " env %479s", kv) != 1) continue;
++                const char* eq = std::strchr(kv, '=');
++                if (!eq || eq == kv) continue;
++                const std::string k(kv, static_cast<size_t>(eq - kv));
++                setenv(k.c_str(), eq + 1, 1);
++                MLR_LOGI(kTag, "machlator_dispatch_skip.txt: %s=%s", k.c_str(), eq + 1);
++            }
++            std::fclose(f);
++        }
+         LaunchScriptSettings ls = take_launch_script();
+         for (const auto& [k, v] : ls.env) {
+             if (k.rfind("DYLD_", 0) == 0) {
+@@ -1732,6 +1899,7 @@ void configure_metal(const RunnerConfig& cfg, const MarkerSettings& m, GameProfi
+     mdo.dump_all_fallback_air = cfg.shader_debug;
+     mdo.swap_fullscreen_debug_vs = cfg.shader_debug;
+     mdo.perf_diagnostics = cfg.perf_diagnostics;
++    mdo.game_root = cfg.game_root;
+     apply_ab_switches(cfg, mdo);
+ 
+     mdo.gpu_breadcrumbs = cfg.gpu_breadcrumbs;
+@@ -2340,6 +2508,7 @@ loader::LoadedImage* load_game_image(const std::string& exe_path, loader::DyldRu
+     apply_cpu_compat_patches(main_img);
+     gfx::mvk::patch_image(*main_img);
+     profile_image(cfg, *main_img);
++    start_re8_max_delta_fix(cfg, *main_img);
+     GameImage gi;
+     gi.image = main_img;
+     gi.cfg = &cfg;
+diff --git a/runtime/graphics/metal/air_lower.hpp b/runtime/graphics/metal/air_lower.hpp
+index 651f430..15fdf91 100644
+--- a/runtime/graphics/metal/air_lower.hpp
++++ b/runtime/graphics/metal/air_lower.hpp
+@@ -629,6 +629,8 @@ private:
+     // anything else reads the null buffer at (addr & (kNullGuardLimit - 1)). The runtime warns if Vulkan
+     // ever hands out a buffer address at or above kWildAddrLimit (metal_runtime kMaxGuardedBda).
+     static constexpr uint64_t kWildAddrLimit = 1ULL << 40;
++    // High-half window also accepted by the guard: [0xffff8000'00000000, + kWildAddrLimit) (RADV's buffer addresses).
++    static constexpr uint32_t kHighVaHiBase = 0xFFFF8000u;
+     uint32_t t_v2u32{};
+     bool split_by_bitcast{};
+     // Unguarded address arithmetic (texture-buffer elements, generic consumers of a guarded root + dynamic offset)
+@@ -924,6 +926,9 @@ private:
+     bool call_sample_compare_depth_cube(const AirInst& inst, const std::string& cname);
+     uint32_t texel_coord(uint32_t vid);
+     bool call_sample_depth_cube(const AirInst& inst, const std::string& cname);
++    bool call_sample_depth_2d(const AirInst& inst, const std::string& cname);
++    bool call_read_depth_2d(const AirInst& inst, const std::string& cname);
++    bool call_gather_depth_2d(const AirInst& inst, const std::string& cname);
+     bool call_gather_compare_depth(const AirInst& inst, const std::string& cname);
+     bool call_llvm_memcpy(const AirInst& inst, const std::string& cname);
+     bool call_sample_texture_2d(const AirInst& inst, const std::string& cname);
+diff --git a/runtime/graphics/metal/air_lower_builtins.cpp b/runtime/graphics/metal/air_lower_builtins.cpp
+index 5feb989..26e1035 100644
+--- a/runtime/graphics/metal/air_lower_builtins.cpp
++++ b/runtime/graphics/metal/air_lower_builtins.cpp
+@@ -54,6 +54,9 @@ const AirLowering::Builtin AirLowering::kBuiltins[] = {
+     {"air.sample_compare_depth_2d", &AirLowering::call_sample_compare_depth},
+     {"air.sample_compare_depth_cube", &AirLowering::call_sample_compare_depth_cube},
+     {"air.sample_depth_cube", &AirLowering::call_sample_depth_cube},
++    {"air.sample_depth_2d", &AirLowering::call_sample_depth_2d},
++    {"air.read_depth_2d", &AirLowering::call_read_depth_2d},
++    {"air.gather_depth_2d", &AirLowering::call_gather_depth_2d},
+     {"air.gather_compare_depth_2d", &AirLowering::call_gather_compare_depth},
+     {"air.sample_texture_2d_array, air.sample_texture_2d, air.sample_texture_1d_array, air.sample_texture_1d", &AirLowering::call_sample_texture_2d},
+     {"air.calculate_clamped_lod_, air.calculate_unclamped_lod_", &AirLowering::call_calculate_lod},
+diff --git a/runtime/graphics/metal/air_lower_memory.cpp b/runtime/graphics/metal/air_lower_memory.cpp
+index 7005757..c05ebfe 100644
+--- a/runtime/graphics/metal/air_lower_memory.cpp
++++ b/runtime/graphics/metal/air_lower_memory.cpp
+@@ -65,7 +65,13 @@ uint32_t AirLowering::guard_addr(uint32_t addr_u64, uint32_t* mask_out) {
+     const uint32_t lo_ok = op(174 /* OpUGreaterThanEqual */, t_bool,
+                               {lo, spv.const_u32(static_cast<uint32_t>(kNullGuardLimit))});
+     const uint32_t above_null = op(166 /* OpLogicalOr */, t_bool, {hi_nz, lo_ok});
+-    const uint32_t valid = op(167 /* OpLogicalAnd */, t_bool, {below_limit, above_null});
++    const uint32_t low_ok = op(167 /* OpLogicalAnd */, t_bool, {below_limit, above_null});
++    // RADV (Mesa) hands out buffer addresses in the canonical high half (0xffff8000'00000000 and up): accept a
++    // 1 TiB window there as well, so its buffers are not redirected to the null buffer (black screen on RADV).
++    const uint32_t hi_rel = op(130 /* OpISub */, t_u32, {hi, spv.const_u32(kHighVaHiBase)});
++    const uint32_t high_ok = op(176 /* OpULessThan */, t_bool,
++                                {hi_rel, spv.const_u32(static_cast<uint32_t>(kWildAddrLimit >> 32))});
++    const uint32_t valid = op(166 /* OpLogicalOr */, t_bool, {low_ok, high_ok});
+     const uint32_t low = op(199 /* OpBitwiseAnd */, t_u32, {lo, spv.const_u32(static_cast<uint32_t>(kNullGuardLimit - 1))});
+     const uint32_t red_lo = op(128 /* OpIAdd */, t_u32, {null_lo, low});
+     const uint32_t g_lo = op(169 /* OpSelect */, t_u32, {valid, lo, red_lo});
+@@ -140,7 +146,13 @@ uint32_t AirLowering::store_addr(uint32_t addr_u64) {
+     const uint32_t lo_ok = op(174 /* OpUGreaterThanEqual */, t_bool,
+                               {lo, spv.const_u32(static_cast<uint32_t>(kNullGuardLimit))});
+     const uint32_t above_null = op(166 /* OpLogicalOr */, t_bool, {hi_nz, lo_ok});
+-    const uint32_t valid = op(167 /* OpLogicalAnd */, t_bool, {below_limit, above_null});
++    const uint32_t low_ok = op(167 /* OpLogicalAnd */, t_bool, {below_limit, above_null});
++    // RADV (Mesa) hands out buffer addresses in the canonical high half (0xffff8000'00000000 and up): accept a
++    // 1 TiB window there as well, so its buffers are not redirected to the null buffer (black screen on RADV).
++    const uint32_t hi_rel = op(130 /* OpISub */, t_u32, {hi, spv.const_u32(kHighVaHiBase)});
++    const uint32_t high_ok = op(176 /* OpULessThan */, t_bool,
++                                {hi_rel, spv.const_u32(static_cast<uint32_t>(kWildAddrLimit >> 32))});
++    const uint32_t valid = op(166 /* OpLogicalOr */, t_bool, {low_ok, high_ok});
+     // null_bda is 1 MiB-aligned: addr in [null_bda, null_bda + kWriteSinkOffset) <=> same high word and
+     // lo - null_lo < kWriteSinkOffset (unsigned).
+     const uint32_t same_hi = op(170 /* OpIEqual */, t_bool, {hi, null_hi});
+diff --git a/runtime/graphics/metal/air_lower_textures.cpp b/runtime/graphics/metal/air_lower_textures.cpp
+index 616620b..cf7c818 100644
+--- a/runtime/graphics/metal/air_lower_textures.cpp
++++ b/runtime/graphics/metal/air_lower_textures.cpp
+@@ -587,6 +587,97 @@ bool AirLowering::call_sample_depth_cube(const AirInst& inst, const std::string&
+     return true;
+ }
+ 
++// Plain reads of depth2d / depth2d_array textures (Gato626 build; Sniper Elite 4 / Asura: SSAO, soft particles,
++// fog and shadow filters, 31 fragment and compute shaders were stubs). Metal gives them the argument layout of the
++// colour forms and a scalar float result: the depth is the red channel of the texture's colour view of binding 0,
++// so they go through the colour lowering (set_tex_vector_result takes the first component for a scalar result).
++//   air.sample_depth_2d[_array][_grad].f32 -> air.sample_texture_2d[...]
++//   air.read_depth_2d[_array][_ms].f32     -> air.read_texture_2d[...]
++bool AirLowering::call_sample_depth_2d(const AirInst& inst, const std::string& cname) {
++    static const std::string k = "air.sample_depth_2d";
++    if (cname.rfind(k, 0) != 0 || inst.val_idx == ~0u) return false;
++    return call_sample_texture_2d(inst, "air.sample_texture_2d" + cname.substr(k.size()));
++}
++bool AirLowering::call_read_depth_2d(const AirInst& inst, const std::string& cname) {
++    static const std::string k = "air.read_depth_2d";
++    if (cname.rfind(k, 0) != 0 || inst.val_idx == ~0u) return false;
++    return call_read_texture_2d(inst, "air.read_texture_2d" + cname.substr(k.size()));
++}
++// air.gather_depth_2d[_array].v4f32: (tex, smp, float2 coord, [uint layer,] bool, int2 offset, ...) -> float4, the
++// depth of the four texels (no component argument: always the red channel). OpImageGather component 0 on the colour
++// view, as call_gather_texture_2d does for colour textures.
++bool AirLowering::call_gather_depth_2d(const AirInst& inst, const std::string& cname) {
++    const bool is_arr = cname.rfind("air.gather_depth_2d_array", 0) == 0;
++    if (cname.rfind("air.gather_depth_2d", 0) != 0 || inst.val_idx == ~0u || inst.args.size() < (is_arr ? 6u : 5u)) {
++        return false;
++    }
++    const size_t off_i = is_arr ? 5 : 4;
++    const auto& off_v = mod.values[inst.args[off_i]];
++    const bool off_zero = off_v.kind == AirValue::Const &&
++                          (off_v.is_null || (off_v.elems.empty() && off_v.data_words.empty() && off_v.u_val == 0));
++    uint32_t tid32 = emit_slot32(get_val(inst.args[0]), kTexGpuIdBase);
++    spv.add_decorate(tid32, kSpvDecNonUniform);
++    uint32_t sid32 = emit_slot32(get_val(inst.args[1]), kSmpGpuIdBase);
++    spv.add_decorate(sid32, kSpvDecNonUniform);
++    const Tex2DView view = tex2d_view_for("air.gather_texture_2d.v4f32");
++    uint32_t tex_ptr = spv.alloc_id();
++    spv.emit_op(65, {spv.type_pointer(kSpvStorageUniformConstant, view.img_t), tex_ptr, view.var, tid32});
++    spv.add_decorate(tex_ptr, kSpvDecNonUniform);
++    uint32_t tex_obj = spv.alloc_id();
++    spv.emit_op(61, {view.img_t, tex_obj, tex_ptr});
++    spv.add_decorate(tex_obj, kSpvDecNonUniform);
++    uint32_t smp_ptr = spv.alloc_id();
++    spv.emit_op(65, {spv.type_pointer(kSpvStorageUniformConstant, t_sampler), smp_ptr, var_samplers, sid32});
++    spv.add_decorate(smp_ptr, kSpvDecNonUniform);
++    uint32_t smp_obj = spv.alloc_id();
++    spv.emit_op(61, {t_sampler, smp_obj, smp_ptr});
++    spv.add_decorate(smp_obj, kSpvDecNonUniform);
++    uint32_t si = spv.alloc_id();
++    spv.emit_op(86 /* OpSampledImage */, {t_sampled_img, si, tex_obj, smp_obj});
++    spv.add_decorate(si, kSpvDecNonUniform);
++    uint32_t uv = get_val(inst.args[2]);
++    uint32_t u0 = spv.alloc_id(), v0 = spv.alloc_id();
++    spv.emit_op(81, {t_f32, u0, uv, 0});
++    spv.emit_op(81, {t_f32, v0, uv, 1});
++    uint32_t lf = spv.const_f32(0.0f);
++    if (is_arr) {
++        lf = spv.alloc_id();
++        spv.emit_op(112 /* OpConvertUToF */, {t_f32, lf, get_val(inst.args[3])});
++    }
++    uint32_t uvw = spv.alloc_id();
++    spv.emit_op(80 /* OpCompositeConstruct */, {t_v3f32, uvw, u0, v0, lf});
++    uint32_t col = spv.alloc_id();
++    if (off_zero) {
++        spv.emit_op(96 /* OpImageGather */, {t_v4f32, col, si, uvw, spv.const_u32(0)});
++    } else {
++        const bool const_off = off_v.kind == AirValue::Const;
++        if (!const_off) spv.add_capability(25 /* ImageGatherExtended */);
++        spv.emit_op(96 /* OpImageGather */, {t_v4f32, col, si, uvw, spv.const_u32(0),
++                                             const_off ? 0x8u /* ConstOffset */ : 0x10u /* Offset */,
++                                             get_val(inst.args[off_i])});
++    }
++    uint32_t ret_st = map_type(inst.explicit_type);
++    if (inst.explicit_type < mod.types.size() && mod.types[inst.explicit_type].kind == AirType::Struct &&
++        !mod.types[inst.explicit_type].elems.empty()) {
++        const auto& st = mod.types[inst.explicit_type];
++        std::vector<uint32_t> fields{ret_st, spv.alloc_id()};
++        uint32_t m0 = map_type(st.elems[0]);
++        uint32_t c0 = col;
++        if (m0 != t_v4f32) {
++            c0 = spv.alloc_id();
++            spv.emit_op(115 /* OpFConvert */, {m0, c0, col});
++        }
++        fields.push_back(c0);
++        for (size_t mi = 1; mi < st.elems.size(); ++mi) fields.push_back(spv.const_null(map_type(st.elems[mi])));
++        spv.emit_op(80 /* OpCompositeConstruct */, fields);
++        mod.values[inst.val_idx].spv_id = fields[1];
++        mod.values[inst.val_idx].spv_type = ret_st;
++    } else {
++        set_tex_vector_result(inst, col);
++    }
++    return true;
++}
++
+ // air.sample_compare_depth_cube.f32 (Lies of P / UE4 shadow cube maps, 152 calls in the global metallib, all
+ // one form): (depthcube tex, smp, i32 1, float3 dir, float ref, i1 is_level = true, float level = 0, i32 0).
+ // Cube-array view of binding 4 as a Depth=1 image, compare sampler of binding 7, layer 0, explicit Lod 0 (as the
+diff --git a/runtime/graphics/metal/metal_api.hpp b/runtime/graphics/metal/metal_api.hpp
+index eaec01b..21f1c69 100644
+--- a/runtime/graphics/metal/metal_api.hpp
++++ b/runtime/graphics/metal/metal_api.hpp
+@@ -113,6 +113,8 @@ struct MetalDebugOptions {
+     // Directory for shader dumps (empty = no dumps). Vertex/fragment functions used in a
+     // swapchain render pass are always dumped here as <seq>_<name>_<stage>_<hash>.{spv,air.bc}.
+     std::string dump_dir;
++    // The game folder (GameConfig::game_root): where machlator_dispatch_skip.txt is read from (Gato626 build).
++    std::string game_root;
+     // Additionally dump AIR bitcode of every function whose AIR->SPIR-V lowering fell back to a stub.
+     bool dump_all_fallback_air = false;
+     // In swapchain passes, draws whose fragment shader is a fallback stub use a fullscreen-triangle
+diff --git a/runtime/graphics/metal/metal_runtime.cpp b/runtime/graphics/metal/metal_runtime.cpp
+index 126df24..64a6325 100644
+--- a/runtime/graphics/metal/metal_runtime.cpp
++++ b/runtime/graphics/metal/metal_runtime.cpp
+@@ -14,6 +14,7 @@
+ #include "metal_runtime_scene_rule.hpp"
+ #include "open_cmdbufs.hpp"
+ 
++#include <setjmp.h>
+ #include <algorithm>
+ #include <array>
+ #include <chrono>
+diff --git a/runtime/graphics/metal/metal_runtime_core_objects.inl b/runtime/graphics/metal/metal_runtime_core_objects.inl
+index 40a6a50..0e5065c 100644
+--- a/runtime/graphics/metal/metal_runtime_core_objects.inl
++++ b/runtime/graphics/metal/metal_runtime_core_objects.inl
+@@ -560,6 +560,8 @@ struct MlrMTLCommandBuffer : objc::ObjcObject {
+     // A dispatch was recorded into `cmd` and its writes are not yet made visible to non-compute consumers (draws,
+     // copies, indirect arguments, the host): see flush_compute_writes_locked.
+     bool compute_finish_pending = false;
++    const void* last_dispatch_fn = nullptr;  // Gato626: function of the previous dispatch (nobarrier rules)
++    bool xfer_since_cc = false;  // Gato626: a blit copy was recorded after the last compute barrier that covered copies
+     // Blit-encoder buffer copies / fills were recorded into `cmd` and their writes are not yet made visible to
+     // non-transfer consumers (flush_compute_writes_locked records that barrier). xfer_ranges: GPU address ranges they
+     // read / wrote since the last barrier in front of a transfer; a further buffer copy whose ranges overlap none of
+diff --git a/runtime/graphics/metal/metal_runtime_core_state.inl b/runtime/graphics/metal/metal_runtime_core_state.inl
+index a8d4ee2..eef8637 100644
+--- a/runtime/graphics/metal/metal_runtime_core_state.inl
++++ b/runtime/graphics/metal/metal_runtime_core_state.inl
+@@ -754,7 +754,9 @@ void register_buffer_range(uint64_t base, uint64_t size, std::string label, cons
+     // The translator's pointer guard (air_lower_memory.cpp) treats addresses >= 1 TiB as wild (reads go to the null
+     // buffer).
+     constexpr uint64_t kMaxGuardedBda = 1ULL << 40;
+-    if (base + size > kMaxGuardedBda) {
++    constexpr uint64_t kHighVaBase = 0xFFFF800000000000ULL;  // RADV's window, accepted by the guard too
++    const bool in_high = base >= kHighVaBase && base - kHighVaBase + size <= kMaxGuardedBda;
++    if (base + size > kMaxGuardedBda && !in_high) {
+         static std::atomic<uint32_t> s_warn{0};
+         if (s_warn.fetch_add(1, std::memory_order_relaxed) < 5) {
+             MLR_LOGE("MLR_MTL", "Buffer '%s' at 0x%llx (+%llu) is above the shader pointer guard limit 0x%llx: "
+@@ -1083,6 +1085,20 @@ struct DynDepthStencilFns {
+     bool ok = false;
+ };
+ DynDepthStencilFns g_dyn_ds;
++// Gato626 build: VRS. vkCmdSetFragmentShadingRateKHR when the device has pipelineFragmentShadingRate (every game
++// pipeline then takes the rate as dynamic state); the level comes from "vrs <N>" in machlator_dispatch_skip.txt:
++// 0 = off (1x1), 1 = 2x1, 2 = 2x2, 3 = the largest rate the driver has up to 4x4 (else 2x2).
++PFN_vkCmdSetFragmentShadingRateKHR g_pfn_set_fsr = nullptr;
++std::atomic<int> g_vrs_level{0};
++VkExtent2D g_vrs_strong{2, 2};
++VkExtent2D vrs_rate_for_level(int lvl) {
++    switch (lvl) {
++        case 1: return {2, 1};
++        case 2: return {2, 2};
++        case 3: return g_vrs_strong;
++        default: return {1, 1};
++    }
++}
+ // false = marker machlator_no_depth_clamp (MetalDebugOptions::depth_clamp): Clamp requests get VK_FALSE, as on a
+ // driver without dynamic depth clamp. HotStat kHotDepthClampStates counts raster-state flushes that asked for Clamp.
+ std::atomic<bool> g_depth_clamp_allowed{true};
+@@ -1116,6 +1132,32 @@ void init_dynamic_topology() {
+                       g_dyn_ds.depth_cmp && g_dyn_ds.depth_bounds && g_dyn_ds.stencil_test && g_dyn_ds.stencil_op &&
+                       g_dyn_ds.depth_bias_enable;
+     }
++    if (g_vk->fragment_shading_rate_enabled()) {
++        g_pfn_set_fsr = reinterpret_cast<PFN_vkCmdSetFragmentShadingRateKHR>(
++            vkGetDeviceProcAddr(g_vk->device(), "vkCmdSetFragmentShadingRateKHR"));
++        auto rates_fn = reinterpret_cast<PFN_vkGetPhysicalDeviceFragmentShadingRatesKHR>(
++            vkGetInstanceProcAddr(g_vk->instance(), "vkGetPhysicalDeviceFragmentShadingRatesKHR"));
++        std::string have;
++        if (rates_fn) {
++            uint32_t n = 0;
++            rates_fn(g_vk->physical_device(), &n, nullptr);
++            std::vector<VkPhysicalDeviceFragmentShadingRateKHR> rates(n, {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_KHR});
++            if (n) rates_fn(g_vk->physical_device(), &n, rates.data());
++            uint32_t best = 4;  // area of 2x2
++            for (const auto& r : rates) {
++                if (!(r.sampleCounts & VK_SAMPLE_COUNT_1_BIT)) continue;
++                have += " " + std::to_string(r.fragmentSize.width) + "x" + std::to_string(r.fragmentSize.height);
++                const uint32_t area = r.fragmentSize.width * r.fragmentSize.height;
++                if (area > best && r.fragmentSize.width <= 4 && r.fragmentSize.height <= 4) {
++                    best = area;
++                    g_vrs_strong = r.fragmentSize;
++                }
++            }
++        }
++        MLR_LOGI(kTag, "VRS: %s (rates for 1 sample:%s; strongest used %ux%u)",
++                 g_pfn_set_fsr ? "available" : "no vkCmdSetFragmentShadingRateKHR", have.c_str(),
++                 g_vrs_strong.width, g_vrs_strong.height);
++    }
+     g_static_depth_clamp = !g_dyn_ds.depth_clamp_enable && g_vk->depth_clamp_enabled();
+     MLR_LOGI(kTag, "Dynamic depth/stencil/cull state: %s (depthClampDyn=%s)",
+              g_dyn_ds.ok ? "on" : "OFF (depth test, stencil and culling disabled)",
+diff --git a/runtime/graphics/metal/metal_runtime_diag_gpu.inl b/runtime/graphics/metal/metal_runtime_diag_gpu.inl
+index afd399c..b32800e 100644
+--- a/runtime/graphics/metal/metal_runtime_diag_gpu.inl
++++ b/runtime/graphics/metal/metal_runtime_diag_gpu.inl
+@@ -111,6 +111,9 @@ void forget_fn_trace_tag(MlrMTLFunction* fn) {
+ // Writes the AIR and SPIR-V of the function behind `tag` to the shader dump folder (defined with the shader dumps).
+ void dump_blamed_shader(const std::string& tag);
+ void dump_shader_by_tag(const std::string& tag, const char* why);
++std::string fn_name_for_tag(const std::string& tag);
++
++void write_heavy_effects(const std::vector<std::pair<std::string, double>>& rows_ms);  // shader_library.inl
+ 
+ // The heaviest shaders of the GPU profile (rows of >= 2 ms a frame among the first 6) are dumped (AIR + SPIR-V, the
+ // log names them): their cost on a GPU without driver statistics (ARM Mali: no VK_KHR_pipeline_executable_properties)
+@@ -912,6 +915,12 @@ void log_gpu_timing_window(double secs, uint64_t frames) {
+         note_hot_pipelines(rows[i].first, a.sum_ms / fdiv);  // all 16 rows: save_hot_pipelines picks per category
+     }
+     save_hot_pipelines();
++    {
++        std::vector<std::pair<std::string, double>> rows_ms;
++        rows_ms.reserve(rows.size());
++        for (const auto& r : rows) rows_ms.emplace_back(r.first, r.second.sum_ms / fdiv);
++        write_heavy_effects(rows_ms);
++    }
+     if (!rt.empty()) {
+         std::vector<std::pair<std::string, RtAgg>> rows_rt(rt.begin(), rt.end());
+         std::sort(rows_rt.begin(), rows_rt.end(),
+diff --git a/runtime/graphics/metal/metal_runtime_pso_library.inl b/runtime/graphics/metal/metal_runtime_pso_library.inl
+index 3697ee8..bedb56d 100644
+--- a/runtime/graphics/metal/metal_runtime_pso_library.inl
++++ b/runtime/graphics/metal/metal_runtime_pso_library.inl
+@@ -576,6 +576,7 @@ struct GfxFixedState {
+                 dyn_states[n_dyn++] = VK_DYNAMIC_STATE_DEPTH_CLAMP_ENABLE_EXT;
+             }
+         }
++        if (g_pfn_set_fsr) dyn_states[n_dyn++] = VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR;  // VRS (Gato626 build)
+         dyn.dynamicStateCount = n_dyn;
+         dyn.pDynamicStates = dyn_states;
+ 
+@@ -636,6 +637,11 @@ struct GfxFixedState {
+     }
+ };
+ 
++}  // namespace (reopened below)
++}  // namespace machlator::gfx::metal
++extern thread_local sigjmp_buf* mlr_pso_recover_jmp;  // game_runner.cpp
++namespace machlator::gfx::metal {
++namespace {
+ // Tessellation pipeline (metal_tess.hpp): generated VS + TCS, the post-tessellation vertex function as the TES,
+ // the fragment function, a patch list. No pipeline library, no PSO-library record, no stub retry: a failure leaves
+ // the PSO without a pipeline and its drawPatches are dropped (logged).
+@@ -699,7 +705,44 @@ VkPipeline compile_tess_pipeline(MlrMTLFunction* tes_fn, MlrMTLFunction* fs_fn,
+         gpci.layout = layout;
+         gpci.renderPass = rp;
+         const int64_t t0 = steady_now_ns();
+-        const VkResult res = vkCreateGraphicsPipelines(dev, g_vk->pipeline_cache(), 1, &gpci, nullptr, &out);
++        // Gato626 build: a driver that crashes on these pipelines (Xclipse RADV, Sniper Elite 4) loses only them.
++        // The compile runs under a recovery point; a crash comes back here, and from then on every tessellation
++        // PSO is dropped (no more attempts: the driver's compiler is in an unknown state for this kind of pipeline).
++        // Without a fragment stage (depth-only passes) the first try adds a stub one, which the drivers handle best.
++        static std::atomic<bool> s_tess_broken{false};
++        VkResult res = VK_ERROR_UNKNOWN;
++        if (!s_tess_broken.load(std::memory_order_relaxed)) {
++            std::vector<uint32_t> stub_words;
++            if (fs == VK_NULL_HANDLE) {
++                stub_words = build_stub_spirv(ShaderStage::Fragment);
++                VkShaderModuleCreateInfo smci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
++                smci.codeSize = stub_words.size() * sizeof(uint32_t);
++                smci.pCode = stub_words.data();
++                VkShaderModule sm = VK_NULL_HANDLE;
++                if (!stub_words.empty() && vkCreateShaderModule(dev, &smci, nullptr, &sm) == VK_SUCCESS) {
++                    temp_modules.push_back(sm);
++                    add(VK_SHADER_STAGE_FRAGMENT_BIT, sm);
++                    gpci.stageCount = static_cast<uint32_t>(stages.size());
++                    gpci.pStages = stages.data();
++                }
++            }
++            sigjmp_buf jb;
++            const int crashed = sigsetjmp(jb, 1);
++            if (crashed == 0) {
++                mlr_pso_recover_jmp = &jb;
++                res = vkCreateGraphicsPipelines(dev, g_vk->pipeline_cache(), 1, &gpci, nullptr, &out);
++                mlr_pso_recover_jmp = nullptr;
++            } else {
++                out = VK_NULL_HANDLE;
++                res = VK_ERROR_UNKNOWN;
++                if (!s_tess_broken.exchange(true)) {
++                    MLR_LOGE(kTag, "Tessellation PSO: the Vulkan driver crashed (signal %d) compiling tes=%s fs=%s; "
++                             "tessellation is off for this run (patch draws dropped). Turn Tessellation off in the "
++                             "game's graphics options so it draws the plain meshes instead.",
++                             crashed, fn_name_or(tes_fn, "none"), fn_name_or(fs_fn, "none"));
++                }
++            }
++        }
+         g_pipeline_compile_ns.fetch_add(static_cast<uint64_t>(steady_now_ns() - t0), std::memory_order_relaxed);
+         if (res != VK_SUCCESS) {
+             out = VK_NULL_HANDLE;
+diff --git a/runtime/graphics/metal/metal_runtime_rec_cmd_buffer.inl b/runtime/graphics/metal/metal_runtime_rec_cmd_buffer.inl
+index 5015b97..13704cd 100644
+--- a/runtime/graphics/metal/metal_runtime_rec_cmd_buffer.inl
++++ b/runtime/graphics/metal/metal_runtime_rec_cmd_buffer.inl
+@@ -91,6 +91,8 @@ void* queue_command_buffer(MlrMTLCommandQueue* queue, objc::SEL) {
+         cb->cur_prim_restart = -1;
+         cb->compute_finish_pending = false;
+         cb->xfer_pending = false;
++        cb->xfer_since_cc = false;
++        cb->last_dispatch_fn = nullptr;
+         cb->xfer_n = 0;
+         cb->upload_image = VK_NULL_HANDLE;
+         cb->upload_n = 0;
+diff --git a/runtime/graphics/metal/metal_runtime_rec_draw_dispatch.inl b/runtime/graphics/metal/metal_runtime_rec_draw_dispatch.inl
+index 8af47b6..d9c156f 100644
+--- a/runtime/graphics/metal/metal_runtime_rec_draw_dispatch.inl
++++ b/runtime/graphics/metal/metal_runtime_rec_draw_dispatch.inl
+@@ -1214,6 +1214,11 @@ inline void cenc_set_table_word(MlrMTLComputeCommandEncoder* enc, uint32_t& word
+ // dropped. cenc_dispatch_prologue_locked (the caller holds enc->cmd_buf's recording lock): binds the variant, pushes the
+ // constants and orders the dispatch against earlier work; false = dropped. Since 2026-11-30 (R5) the callers record the
+ // prologue and the dispatch under one RecGuard; legacy_record_paths takes one for each, as before.
++namespace dispatch_skip {
++bool drop_cc_barrier(const MlrMTLComputeCommandEncoder* enc);
++void note_same_fn_barrier(const MlrMTLComputeCommandEncoder* enc);
++std::string take_candidates();
++}  // namespace dispatch_skip
+ bool cenc_dispatch_prologue_locked(MlrMTLComputeCommandEncoder* enc, VkPipeline pipe, const PushConstantsData& pc,
+                                    bool indirect) MLR_REQUIRES_SHARED(g_vk_cmd_mtx);
+ VkPipeline cenc_prepare_dispatch_args(MlrMTLComputeCommandEncoder* enc, MTLSize tg, const uint32_t grid[3],
+@@ -1341,8 +1346,17 @@ bool cenc_dispatch_prologue_locked(MlrMTLComputeCommandEncoder* enc, VkPipeline
+         dst_stages |= VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT;
+         mb.dstAccessMask |= VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+     }
++    const bool same_fn_before = enc->cmd_buf->compute_finish_pending && enc->active_pso &&
++                                enc->cmd_buf->last_dispatch_fn == static_cast<const void*>(enc->active_pso->fn);
++    // Copies recorded since the last compute barrier that covered them must still be ordered before this dispatch.
++    const bool drop = enc->cmd_buf->compute_finish_pending && !enc->cmd_buf->xfer_since_cc && !indirect &&
++                      dispatch_skip::drop_cc_barrier(enc);
++    enc->cmd_buf->last_dispatch_fn = enc->active_pso ? static_cast<const void*>(enc->active_pso->fn) : nullptr;
++    if (drop) return true;
++    if (same_fn_before) dispatch_skip::note_same_fn_barrier(enc);
+     sync_test::full_barrier(cmd, sync_test::kDispatch);
+     vkCmdPipelineBarrier(cmd, src_stages, dst_stages, 0, 1, &mb, 0, nullptr, 0, nullptr);
++    if (src_stages & VK_PIPELINE_STAGE_TRANSFER_BIT) enc->cmd_buf->xfer_since_cc = false;
+     count_barrier(enc->cmd_buf->compute_finish_pending ? kBarDispatchCc : kBarDispatchFull);
+     return true;
+ }
+@@ -1431,6 +1445,7 @@ void xfer_begin_locked(MlrMTLCommandBuffer* cb, uint64_t rd_b, uint64_t rd_e, ui
+     MLR_REQUIRES_SHARED(g_vk_cmd_mtx) {
+     constexpr uint8_t kSlots = static_cast<uint8_t>(sizeof(cb->xfer_ranges) / sizeof(cb->xfer_ranges[0]));
+     sync_test::full_barrier(cb->cmd, sync_test::kBlit);
++    cb->xfer_since_cc = true;
+     if (!cb->xfer_pending) {
+         VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+         mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+@@ -1601,7 +1616,191 @@ void split_cmd_buf_after_heavy_compute_locked(MlrMTLCommandBuffer* cb) MLR_REQUI
+ }
+ 
+ // A compute shader whose dispatches a game's profile checks first (set_dispatch_guard); false = this dispatch is skipped.
++// Gato626 build: compute shaders run less often, by name, from <game folder>/machlator_dispatch_skip.txt.
++// One rule per line: "<function name> <N>" - N = 1 every frame (normal), 2 = every other frame, 4 = one frame in four,
++// 0 = never. '#' starts a comment. The file is read again while the game runs (checked every 2 s), so a change takes
++// effect without a restart. All dispatches of a shader in one frame are kept or skipped together (by present count).
++namespace dispatch_skip {
++struct Rule {
++    std::string name;
++    uint32_t every = 1;
++    bool nobarrier = false;  // "nobarrier <Name>": no compute -> compute barrier between two dispatches of it in a row
++};
++constexpr size_t kMaxRules = 32;
++std::mutex g_mtx;
++std::shared_ptr<const std::vector<Rule>> g_rules;  // read with std::atomic_load
++std::atomic<int64_t> g_checked_ns{0};
++int64_t g_mtime_ns = -1;  // guarded by g_mtx
++int64_t g_size = -1;      // guarded by g_mtx
++std::atomic<uint64_t> g_skipped[kMaxRules];
++std::atomic<uint64_t> g_kept[kMaxRules];
++std::atomic<int64_t> g_report_ns{0};
++
++std::string path() {
++    if (g_debug_opts.game_root.empty()) return {};
++    return g_debug_opts.game_root + "/machlator_dispatch_skip.txt";
++}
++
++void reload_locked(const std::string& p) {
++    auto rules = std::make_shared<std::vector<Rule>>();
++    int vrs = 0;  // "vrs <0..3>": fragment shading rate of the game's passes (Gato626 build)
++    if (FILE* f = std::fopen(p.c_str(), "r")) {
++        char line[512];
++        while (std::fgets(line, sizeof(line), f) && rules->size() < kMaxRules) {
++            if (char* hash = std::strchr(line, '#')) *hash = '\0';
++            char name[256] = {};
++            char name2[256] = {};
++            unsigned every = 1;
++            unsigned lvl = 0;
++            if (std::sscanf(line, " vrs %u", &lvl) == 1) {
++                vrs = static_cast<int>(lvl > 3 ? 3 : lvl);
++                continue;
++            }
++            if (std::sscanf(line, " env %255s", name2) == 1) continue;  // read at launch (game_runner.cpp)
++            if (std::sscanf(line, "nobarrier %255s", name2) == 1 && name2[0]) {
++                rules->push_back({name2, 1u, true});
++                continue;
++            }
++            const int n = std::sscanf(line, "%255s %u", name, &every);
++            if (n < 1 || !name[0]) continue;
++            rules->push_back({name, n >= 2 ? every : 1u, false});
++        }
++        std::fclose(f);
++    }
++    if (g_vrs_level.exchange(vrs, std::memory_order_relaxed) != vrs) {
++        MLR_LOGI(kTag, "VRS (shading rate of the game's passes): level %d%s", vrs,
++                 g_pfn_set_fsr ? "" : " (not available on this driver: no effect)");
++    }
++    for (size_t i = 0; i < kMaxRules; ++i) {
++        g_skipped[i].store(0, std::memory_order_relaxed);
++        g_kept[i].store(0, std::memory_order_relaxed);
++    }
++    std::string desc;
++    for (const Rule& r : *rules) {
++        if (r.nobarrier) {
++            desc += (desc.empty() ? "" : ", ") + r.name + "=no barrier between its dispatches";
++            continue;
++        }
++        desc += (desc.empty() ? "" : ", ") + r.name + "=" +
++                (r.every == 0 ? std::string("off") : r.every == 1 ? std::string("every frame")
++                                                                  : "1 frame in " + std::to_string(r.every));
++    }
++    MLR_LOGI(kTag, "Dispatch skip (%s): %zu rule(s)%s%s", p.c_str(), rules->size(), desc.empty() ? "" : ": ",
++             desc.c_str());
++    std::atomic_store(&g_rules, std::shared_ptr<const std::vector<Rule>>(rules));
++}
++
++void maybe_reload(int64_t now) {
++    int64_t checked = g_checked_ns.load(std::memory_order_relaxed);
++    if (checked != 0 && now - checked < 2'000'000'000LL) return;
++    if (!g_checked_ns.compare_exchange_strong(checked, now)) return;
++    const std::string p = path();
++    if (p.empty()) return;
++    struct stat st {};
++    const bool exists = ::stat(p.c_str(), &st) == 0;
++    const int64_t mt = exists ? static_cast<int64_t>(st.st_mtim.tv_sec) * 1'000'000'000LL + st.st_mtim.tv_nsec : -2;
++    const int64_t sz = exists ? static_cast<int64_t>(st.st_size) : -2;
++    std::lock_guard lock(g_mtx);
++    if (mt == g_mtime_ns && sz == g_size) return;
++    g_mtime_ns = mt;
++    g_size = sz;
++    if (!exists) {
++        if (std::atomic_load(&g_rules)) MLR_LOGI(kTag, "Dispatch skip: %s removed, every shader runs normally", p.c_str());
++        std::atomic_store(&g_rules, std::shared_ptr<const std::vector<Rule>>());
++        return;
++    }
++    reload_locked(p);
++}
++
++void report(int64_t now, const std::vector<Rule>& rules) {
++    int64_t last = g_report_ns.load(std::memory_order_relaxed);
++    if (last == 0) {
++        g_report_ns.compare_exchange_strong(last, now);
++        return;
++    }
++    if (now - last < 10'000'000'000LL) return;
++    if (!g_report_ns.compare_exchange_strong(last, now)) return;
++    std::string s;
++    for (size_t i = 0; i < rules.size() && i < kMaxRules; ++i) {
++        const uint64_t sk = g_skipped[i].exchange(0, std::memory_order_relaxed);
++        const uint64_t kp = g_kept[i].exchange(0, std::memory_order_relaxed);
++        if (rules[i].nobarrier) {
++            s += (s.empty() ? "" : " | ") + rules[i].name + " barriers dropped " + std::to_string(sk) + ", kept " +
++                 std::to_string(kp);
++            continue;
++        }
++        s += (s.empty() ? "" : " | ") + rules[i].name + " ran " + std::to_string(kp) + ", skipped " + std::to_string(sk);
++    }
++    MLR_LOGI(kTag, "Dispatch skip 10s: %s", s.c_str());
++    MLR_LOGI(kTag, "Dispatch skip 10s: barriers between two dispatches of the same function still recorded (nobarrier "
++                   "candidates): %s", take_candidates().c_str());
++}
++
++bool allows(const MlrMTLComputeCommandEncoder* enc) {
++    const int64_t now = mono_now_ns();
++    maybe_reload(now);
++    const std::shared_ptr<const std::vector<Rule>> rules = std::atomic_load(&g_rules);
++    if (!rules || rules->empty()) return true;
++    report(now, *rules);
++    if (!enc || !enc->active_pso || !enc->active_pso->fn) return true;
++    const std::string& name = enc->active_pso->fn->meta.name;
++    for (size_t i = 0; i < rules->size(); ++i) {
++        const Rule& r = (*rules)[i];
++        if (r.nobarrier || r.name != name) continue;
++        const bool run = r.every == 1 ||
++                         (r.every != 0 && g_present_count.load(std::memory_order_relaxed) % r.every == 0);
++        (run ? g_kept[i] : g_skipped[i]).fetch_add(1, std::memory_order_relaxed);
++        return run;
++    }
++    return true;
++}
++}  // namespace dispatch_skip
++
++namespace dispatch_skip {
++// Whether the compute -> compute barrier before this dispatch may be left out: the previous command of the command
++// buffer was a dispatch of the same function and a "nobarrier" rule names it. Counted per rule.
++bool drop_cc_barrier(const MlrMTLComputeCommandEncoder* enc) {
++    if (!enc || !enc->active_pso || !enc->active_pso->fn || !enc->cmd_buf) return false;
++    const std::shared_ptr<const std::vector<Rule>> rules = std::atomic_load(&g_rules);
++    if (!rules) return false;
++    const std::string& name = enc->active_pso->fn->meta.name;
++    for (size_t i = 0; i < rules->size() && i < kMaxRules; ++i) {
++        const Rule& r = (*rules)[i];
++        if (!r.nobarrier || r.name != name) continue;
++        const bool same = enc->cmd_buf->last_dispatch_fn == static_cast<const void*>(enc->active_pso->fn);
++        (same ? g_skipped[i] : g_kept[i]).fetch_add(1, std::memory_order_relaxed);
++        return same;
++    }
++    return false;
++}
++// Barriers that a "nobarrier" rule could remove: the dispatch before was the same function. Counted by name while the
++// file exists, the most frequent listed in the 10 s line.
++std::mutex g_cand_mtx;
++std::unordered_map<std::string, uint64_t> g_cand;  // guarded by g_cand_mtx
++void note_same_fn_barrier(const MlrMTLComputeCommandEncoder* enc) {
++    if (!std::atomic_load(&g_rules) || !enc->active_pso->fn) return;
++    std::lock_guard lock(g_cand_mtx);
++    ++g_cand[enc->active_pso->fn->meta.name];
++}
++std::string take_candidates() {
++    std::vector<std::pair<std::string, uint64_t>> v;
++    {
++        std::lock_guard lock(g_cand_mtx);
++        v.assign(g_cand.begin(), g_cand.end());
++        g_cand.clear();
++    }
++    std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
++    std::string s;
++    for (size_t i = 0; i < v.size() && i < 8; ++i) {
++        s += (s.empty() ? "" : ", ") + (v[i].first.empty() ? std::string("?") : v[i].first) + " " +
++             std::to_string(v[i].second);
++    }
++    return s;
++}
++}  // namespace dispatch_skip
++
+ bool dispatch_guard_allows(const MlrMTLComputeCommandEncoder* enc) {
++    if (!dispatch_skip::allows(enc)) return false;
+     if (!g_dispatch_guard_fn || !enc || !enc->active_pso || !enc->active_pso->fn) return true;
+     if (std::memcmp(enc->active_pso->fn->meta.hash.data(), g_dispatch_guard_hash, sizeof(g_dispatch_guard_hash)) != 0) {
+         return true;
+@@ -1805,6 +2004,7 @@ void cenc_dispatch_threads(MlrMTLComputeCommandEncoder* enc, objc::SEL, MTLSize
+             return;
+         }
+     }
++    if (!dispatch_skip::allows(enc)) return;
+     const uint32_t grid[3] = {static_cast<uint32_t>(threads.width), static_cast<uint32_t>(threads.height),
+                               static_cast<uint32_t>(threads.depth)};
+     PushConstantsData pc{};
+diff --git a/runtime/graphics/metal/metal_runtime_rec_encoder_types.inl b/runtime/graphics/metal/metal_runtime_rec_encoder_types.inl
+index f71a4d6..ee04c55 100644
+--- a/runtime/graphics/metal/metal_runtime_rec_encoder_types.inl
++++ b/runtime/graphics/metal/metal_runtime_rec_encoder_types.inl
+@@ -229,6 +229,10 @@ struct MlrMTLRenderCommandEncoder : objc::ObjcObject {
+     // R5: pipeline / viewport / scissor changed since this encoder last recorded them into rec->cmd; the next draw sends
+     // them under its own recording lock (apply_raster_state_locked). Owned by the thread encoding with this encoder.
+     bool pipe_pending = false, vp_pending = false, sc_pending = false;
++    // Gato626 build, VRS: the shading rate of this encoder's pass (0 = 1x1) and whether rec->cmd has it since the
++    // encoder last owned it (objects are calloc'ed: zero = nothing sent yet).
++    uint8_t vrs_w = 0, vrs_h = 0;
++    bool vrs_sent = false;
+     // R4: the dynamic raster state this encoder last sent to rec->cmd (dyn_valid false = unknown: send everything).
+     bool dyn_valid = false;
+     DynRasterValues dyn_sent{};
+diff --git a/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl b/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl
+index c0dd293..3b6c531 100644
+--- a/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl
++++ b/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl
+@@ -1132,6 +1132,22 @@ void* cb_render_encoder_impl(MlrMTLCommandBuffer* cb, MlrMTLRenderPassDescriptor
+     sync_test::full_barrier(cb->cmd, sync_test::kRpBegin);
+     vkCmdBeginRenderPass(cb->cmd, &rpbi, parallel ? VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS : VK_SUBPASS_CONTENTS_INLINE);
+     enc->in_render_pass = true;
++    // Gato626 build, VRS: the game's own 3D passes, those with a color target AND a depth buffer, of at least
++    // 320x180. Interface passes (menus, HUD, subtitles, the font atlas) draw without depth: RE Village's menu text
++    // went unreadable when every pass but the drawable got it (2026-12-15). Never the drawable nor what frame
++    // generation reads as the game's frame.
++    if (g_pfn_set_fsr) {
++        const int lvl = g_vrs_level.load(std::memory_order_relaxed);
++        bool vrs_ok = lvl > 0 && n_color > 0 && sig.ds != VK_FORMAT_UNDEFINED && ext.width >= 320 &&
++                      ext.height >= 180;
++        for (MlrMTLTexture* t : att_tex) {
++            if (t && (t->is_swapchain_image || t->fg_drawable)) vrs_ok = false;
++        }
++        const VkExtent2D r = vrs_ok ? vrs_rate_for_level(lvl) : VkExtent2D{1, 1};
++        enc->vrs_w = static_cast<uint8_t>(r.width);
++        enc->vrs_h = static_cast<uint8_t>(r.height);
++        enc->vrs_sent = false;
++    }
+     if (enc->probe_pass || bc_wanted(cb)) {
+         // Attachment summary for the GPU breadcrumb of this pass (PSO tags are appended by setRenderPipelineState).
+         // Read only by the breadcrumb / frame probe at endEncoding, so unprofiled passes skip it.
+@@ -1394,6 +1410,14 @@ void apply_raster_state_locked(MlrMTLRenderCommandEncoder* enc) MLR_REQUIRES_SHA
+             enc->sc_pending = false;
+         }
+     }
++    if (g_pfn_set_fsr && (owner_changed || !enc->vrs_sent)) {
++        const VkExtent2D fs{enc->vrs_w ? enc->vrs_w : 1u, enc->vrs_h ? enc->vrs_h : 1u};
++        const VkFragmentShadingRateCombinerOpKHR ops[2] = {VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR,
++                                                           VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR};
++        g_pfn_set_fsr(cmd, &fs, ops);
++        enc->vrs_sent = true;
++        ++calls;
++    }
+     enc->rec->raster_owner = enc;
+     if (!g_dyn_ds.ok || (!r.dirty && !owner_changed && enc->dyn_valid)) {
+         if (calls) hot_add(kHotDynCalls, calls);
+diff --git a/runtime/graphics/metal/metal_runtime_setup_register.inl b/runtime/graphics/metal/metal_runtime_setup_register.inl
+index 1bc73ba..b2ae95a 100644
+--- a/runtime/graphics/metal/metal_runtime_setup_register.inl
++++ b/runtime/graphics/metal/metal_runtime_setup_register.inl
+@@ -1882,6 +1882,43 @@ void register_metal_framework(loader::SymbolResolver& resolver, vk::VkContext* v
+ 
+     g_cls_pso_desc = objc::register_class("MTLRenderPipelineDescriptor", nsobj, sizeof(MlrMTLRenderPipelineDescriptor));
+     objc::register_method(g_cls_pso_desc, "init", reinterpret_cast<objc::IMP>(&psodesc_init));
++    // -reset (Gato626 build; Sniper Elite 4 reuses one descriptor for all its pipelines and resets it between them):
++    // missing, every PSO after the first inherited the previous one's functions, formats and blend state. Back to
++    // the Metal defaults through the setters, so the retained objects are released the usual way.
++    objc::register_method(g_cls_pso_desc, "reset", reinterpret_cast<objc::IMP>(+[](MlrMTLRenderPipelineDescriptor* d, objc::SEL) {
++        if (!d) return;
++        objc::mlr_objc_msgSend(d, objc::register_selector("setVertexFunction:"), nullptr);
++        objc::mlr_objc_msgSend(d, objc::register_selector("setFragmentFunction:"), nullptr);
++        objc::mlr_objc_msgSend(d, objc::register_selector("setVertexDescriptor:"), nullptr);
++        objc::mlr_objc_msgSend(d, objc::register_selector("setVertexLinkedFunctions:"), nullptr);
++        objc::mlr_objc_msgSend(d, objc::register_selector("setFragmentLinkedFunctions:"), nullptr);
++        d->depth_pixel_format = 0;
++        d->stencil_pixel_format = 0;
++        d->sample_count = 1;
++        d->rasterization_enabled = true;
++        d->alpha_to_coverage = false;
++        d->tess_partition = 0;
++        d->tess_winding = 0;
++        d->tess_factor_step = 0;
++        d->tess_factor_format = 0;
++        d->tess_cp_index_type = 0;
++        d->tess_max_factor = 16;
++        d->tess_factor_scale = false;
++        if (d->color_attachments) {
++            for (MlrMTLRenderPipelineColorAttachment* a : d->color_attachments->atts) {
++                if (!a) continue;
++                a->pixel_format = 0;
++                a->blending_enabled = false;
++                a->rgb_blend_op = 0;
++                a->alpha_blend_op = 0;
++                a->src_rgb = 1;
++                a->dst_rgb = 0;
++                a->src_alpha = 1;
++                a->dst_alpha = 0;
++                a->write_mask = 0xF;
++            }
++        }
++    }));
+     objc::register_method(g_cls_pso_desc, "setVertexFunction:", reinterpret_cast<objc::IMP>(&psodesc_set_vs));
+     objc::register_method(g_cls_pso_desc, "setFragmentFunction:", reinterpret_cast<objc::IMP>(&psodesc_set_fs));
+     objc::register_method(g_cls_pso_desc, "colorAttachments", reinterpret_cast<objc::IMP>(&psodesc_color_atts));
+@@ -2084,6 +2121,8 @@ void register_metal_framework(loader::SymbolResolver& resolver, vk::VkContext* v
+         sub->draws_wait = root->draws_wait;
+         sub->pass_w = root->pass_w;
+         sub->pass_h = root->pass_h;
++        sub->vrs_w = root->vrs_w;  // VRS (Gato626 build): the root pass's rate; vrs_sent stays false
++        sub->vrs_h = root->vrs_h;
+         note_pass_thread();
+         sub->cur_vp = root->cur_vp;
+         sub->cur_sc = root->cur_sc;
+@@ -3931,6 +3970,7 @@ void register_metal_framework(loader::SymbolResolver& resolver, vk::VkContext* v
+     objc::register_method(g_cls_compute_enc, "dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:",
+         reinterpret_cast<objc::IMP>(+[](MlrMTLComputeCommandEncoder* enc, objc::SEL, MlrMTLBuffer* ibuf, uint64_t ioff, MTLSize tg) {
+             if (!ibuf || ibuf->vk_buf.buffer == VK_NULL_HANDLE) return;
++            if (!dispatch_skip::allows(enc)) return;
+             static const uint32_t no_grid[3] = {0, 0, 0};
+             PushConstantsData pc{};
+             const VkPipeline pipe = cenc_prepare_dispatch_args(enc, tg, no_grid, pc);
+diff --git a/runtime/graphics/metal/metal_runtime_shader_library.inl b/runtime/graphics/metal/metal_runtime_shader_library.inl
+index 11eee76..3e81297 100644
+--- a/runtime/graphics/metal/metal_runtime_shader_library.inl
++++ b/runtime/graphics/metal/metal_runtime_shader_library.inl
+@@ -458,6 +458,58 @@ void dump_function_locked(MlrMTLFunction* fn, const char* why) {
+ // The shader GPU forensics blamed (a hang or DEVICE_LOST): its name in the log and its AIR / SPIR-V in the dump folder,
+ // so the fault can be analysed off the phone (the game's shader libraries are not on the PC).
+ // Also used by the frame probe for the shaders of passes whose output is all zero (`why` names the reason).
++// Gato626 build: the function name behind a profile tag ("cs:<hash>"), empty when no live function has it. Used by the
++// heavy-effects list (machlator_heavy_effects.txt) that the in-game panel offers to run at a lower rate.
++std::string fn_name_for_tag(const std::string& tag) {
++    MlrMTLFunction* fn = nullptr;
++    {
++        std::lock_guard lock(g_fn_by_tag_mtx);
++        auto it = g_fn_by_tag.find(tag);
++        if (it != g_fn_by_tag.end()) fn = it->second;
++    }
++    std::lock_guard lock(g_dump_mtx);
++    fn = valid_fn(fn);
++    if (!fn || tag != fn->trace_tag) return {};
++    return fn->meta.name;
++}
++
++// Gato626 build: <game folder>/machlator_heavy_effects.txt, rewritten after every GPU profile window: the compute
++// functions that cost the most GPU time ("<name> <ms a frame>", heaviest first). The in-game panel ("Heavy effects")
++// lists them so any game's heavy passes can be set to run every other frame (machlator_dispatch_skip.txt) without
++// reading the log. A function whose dispatches are skipped in the profiled frames may drop out of the list; the panel
++// keeps showing the ones that have a rule.
++void write_heavy_effects(const std::vector<std::pair<std::string, double>>& rows_ms) {
++    if (g_debug_opts.game_root.empty()) return;
++    std::unordered_map<std::string, double> by_name;
++    for (const auto& [key, ms] : rows_ms) {
++        const size_t at = key.find("cs:");
++        if (key.rfind("dispatch", 0) != 0 || at == std::string::npos) continue;
++        const size_t end = key.find_first_of(" +", at);
++        const std::string tag = key.substr(at, end == std::string::npos ? std::string::npos : end - at);
++        std::string name = fn_name_for_tag(tag);
++        if (name.empty() || name.find_first_of(" \t\n#") != std::string::npos) continue;
++        by_name[name] += ms;
++    }
++    std::vector<std::pair<std::string, double>> top(by_name.begin(), by_name.end());
++    std::sort(top.begin(), top.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
++    std::string out = "# Machlator (Gato626): heaviest compute effects of the last GPU profile (ms a frame)\n";
++    size_t n = 0;
++    for (const auto& [name, ms] : top) {
++        if (n >= 8 || ms < 0.3) break;
++        char line[320];
++        std::snprintf(line, sizeof(line), "%s %.2f\n", name.c_str(), ms);
++        out += line;
++        ++n;
++    }
++    const std::string path = g_debug_opts.game_root + "/machlator_heavy_effects.txt";
++    const std::string tmp = path + ".tmp";
++    if (FILE* f = std::fopen(tmp.c_str(), "w")) {
++        std::fwrite(out.data(), 1, out.size(), f);
++        std::fclose(f);
++        if (std::rename(tmp.c_str(), path.c_str()) != 0) std::remove(tmp.c_str());
++    }
++}
++
+ void dump_shader_by_tag(const std::string& tag, const char* why) {
+     MlrMTLFunction* fn = nullptr;
+     {
+diff --git a/runtime/graphics/vulkan/vk_context.cpp b/runtime/graphics/vulkan/vk_context.cpp
+index 4076a8d..71b1dcf 100644
+--- a/runtime/graphics/vulkan/vk_context.cpp
++++ b/runtime/graphics/vulkan/vk_context.cpp
+@@ -642,6 +642,14 @@ bool VkContext::init(ANativeWindow* window, uint32_t width, uint32_t height, con
+         *query_tail = &as_feat;
+         query_tail = &rq_feat.pNext;
+     }
++    // Gato626 build: per-pipeline fragment shading rate (VRS), set as dynamic state on the game's render passes.
++    const bool fsr_ext = avail_set.count(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME) != 0;
++    VkPhysicalDeviceFragmentShadingRateFeaturesKHR fsr_feat{
++        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
++    if (fsr_ext) {
++        *query_tail = &fsr_feat;
++        query_tail = &fsr_feat.pNext;
++    }
+     VkPhysicalDeviceFeatures2 feat2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+     feat2.pNext = &vk11;
+     vkGetPhysicalDeviceFeatures2(physical_device_, &feat2);
+@@ -953,6 +961,17 @@ bool VkContext::init(ANativeWindow* window, uint32_t width, uint32_t height, con
+         dev_exts.push_back(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
+         has_device_fault_ = true;
+     }
++    VkPhysicalDeviceFragmentShadingRateFeaturesKHR en_fsr{
++        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
++    if (fsr_ext && fsr_feat.pipelineFragmentShadingRate) {
++        en_fsr.pipelineFragmentShadingRate = VK_TRUE;
++        *enable_tail = &en_fsr;
++        enable_tail = &en_fsr.pNext;
++        dev_exts.push_back(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
++        has_fsr_ = true;
++        MLR_LOGI(kTag, "VRS (Gato626 build): VK_KHR_fragment_shading_rate on (pipeline rates; primitive %u, "
++                 "attachment %u)", fsr_feat.primitiveFragmentShadingRate, fsr_feat.attachmentFragmentShadingRate);
++    }
+     VkPhysicalDeviceExtendedDynamicState3FeaturesEXT en_eds3{
+         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
+     if (eds3_ext && eds3_feat.extendedDynamicState3DepthClampEnable && feat2.features.depthClamp) {
+diff --git a/runtime/graphics/vulkan/vk_context.hpp b/runtime/graphics/vulkan/vk_context.hpp
+index 4290fbe..111f063 100644
+--- a/runtime/graphics/vulkan/vk_context.hpp
++++ b/runtime/graphics/vulkan/vk_context.hpp
+@@ -417,6 +417,8 @@ public:
+     // dualSrcBlend: Metal [[color(0), index(1)]] outputs and MTLBlendFactorSource1* blend factors.
+     bool dual_src_blend_enabled() const { return has_dual_src_blend_; }
+     bool depth_clamp_dynamic_enabled() const { return has_dyn_depth_clamp_; }
++    // Gato626 build: VK_KHR_fragment_shading_rate with pipelineFragmentShadingRate (VRS on the game's passes).
++    bool fragment_shading_rate_enabled() const { return has_fsr_; }
+     // depthClamp feature (enabled whenever offered): depthClampEnable in a pipeline's rasterization state.
+     bool depth_clamp_enabled() const { return has_depth_clamp_; }
+     // tessellationShader feature (enabled whenever offered): Metal drawPatches pipelines (metal_tess.hpp).
+@@ -599,6 +601,7 @@ private:
+     bool has_occlusion_precise_ = false;
+     bool has_dual_src_blend_ = false;
+     bool has_dyn_depth_clamp_ = false;
++    bool has_fsr_ = false;
+     bool has_sampler_aniso_ = false;
+     float max_sampler_aniso_ = 1.0f;
+     bool update_unused_while_pending_ = false;
+diff --git a/tools/build_apk.py b/tools/build_apk.py
+index 335ec9f..f853d72 100644
+--- a/tools/build_apk.py
++++ b/tools/build_apk.py
+@@ -454,6 +454,7 @@ def main() -> int:
+         return 0
+ 
+     version_code, version_name = current_version() if args.keep_version else next_version()
++    version_name = os.environ.get("MLR_VERSION_NAME", version_name)  # Gato626 build: our own version name
+     if args.core_only:
+         version_name = "core-only"
+         print("== Core-only check: libmachlator.so without game profiles (no APK, no new version) ==")
