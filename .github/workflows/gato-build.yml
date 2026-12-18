@@ -19,6 +19,7 @@ jobs:
         with:
           path: .deps
           key: gato-toolchain-${{ hashFiles('tools/toolchain.py') }}
+          save-always: true
       - name: Minha chave
         env:
           KEYSTORE: ${{ secrets.GATO_KEYSTORE_B64 }}
@@ -26,11 +27,25 @@ jobs:
           [ -n "$KEYSTORE" ] || { echo "::error::Falta o segredo GATO_KEYSTORE_B64"; exit 1; }
           mkdir -p work
           printf '%s' "$KEYSTORE" | base64 -d > work/debug.keystore
-      - name: Compilar
+      - name: Compilar (com novas tentativas se der HTTP 429)
         env:
           MACHLATOR_FULL_SPEED: "1"
           MLR_VERSION_NAME: ${{ inputs.nome }}
-        run: python3 tools/build_apk.py --keep-version --ludashi --accept-licenses
+        run: |
+          for tentativa in 1 2 3 4 5 6; do
+            echo "== Tentativa $tentativa de 6"
+            if python3 tools/build_apk.py --keep-version --ludashi --accept-licenses; then
+              echo "== Compilou na tentativa $tentativa"
+              exit 0
+            fi
+            if [ "$tentativa" -lt 6 ]; then
+              espera=$((tentativa * 60))
+              echo "== Falhou (pode ser o HTTP 429 do download das ferramentas). Esperando ${espera}s e tentando de novo; o que ja baixou fica em .deps e e reaproveitado."
+              sleep "$espera"
+            fi
+          done
+          echo "::error::Falhou nas 6 tentativas"
+          exit 1
       - uses: actions/upload-artifact@v4
         with:
           name: Machlator-LD-${{ inputs.nome }}
