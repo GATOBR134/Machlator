@@ -453,10 +453,10 @@ index 7bb9c97..16e7b9c 100644
          value.text = options.getOrNull(current) ?: ""
 diff --git a/android-app/src/main/kotlin/com/K1rAQu/Machlator/Re8Tuning.kt b/android-app/src/main/kotlin/com/K1rAQu/Machlator/Re8Tuning.kt
 new file mode 100644
-index 0000000..0bf0918
+index 0000000..5e84d34
 --- /dev/null
 +++ b/android-app/src/main/kotlin/com/K1rAQu/Machlator/Re8Tuning.kt
-@@ -0,0 +1,159 @@
+@@ -0,0 +1,167 @@
 +package com.K1rAQu.Machlator
 +
 +import java.io.File
@@ -497,18 +497,26 @@ index 0000000..0bf0918
 +        Effect("UpdateCS", "Particle update", "Обновление частиц",
 +            "A quarter was part of the smooth Galaxy A55 setup.", "Четверть входила в плавную настройку Galaxy A55.", listOf(1, 2, 4), 4),
 +        Effect("CS_MiniClusterFrustumTest", "Culling test", "Проверка отсечения",
-+            "A quarter was part of the smooth Galaxy A55 setup.", "Четверть входила в плавную настройку Galaxy A55.", listOf(1, 2, 4), 4),
++            "Tests which pieces of the scene are on screen. A quarter: big saving, same look. Full if objects pop in late.", "Четверть входила в плавную настройку Galaxy A55.", listOf(1, 2, 4), 4),
 +        Effect("CS_MiniClusterCompaction", "Culling compaction", "Уплотнение отсечения",
-+            "A quarter was part of the smooth Galaxy A55 setup.", "Четверть входила в плавную настройку Galaxy A55.", listOf(1, 2, 4), 4),
++            "Organizes the culling result. Keep it at the same rate as Culling test.", "Четверть входила в плавную настройку Galaxy A55.", listOf(1, 2, 4), 4),
 +        Effect("PostUpdateRibbonLengthCS", "Ribbon length", "Длина лент",
-+            "A quarter was part of the smooth Galaxy A55 setup.", "Четверть входила в плавную настройку Galaxy A55.", listOf(1, 2, 4), 4),
++            "Length of particle ribbons (smoke and blood trails). A quarter: same look.", "Четверть входила в плавную настройку Galaxy A55.", listOf(1, 2, 4), 4),
++        Effect("CAS_CS", "Sharpening (CAS)", "Резкость (CAS)",
++            "Extra image sharpening every frame. Off: a touch softer, saves GPU. Try Off first when FPS drops.",
++            "Дополнительная резкость каждый кадр. Выкл: чуть мягче, экономит GPU.", listOf(1, 0), 1),
 +        Effect("IntegrateCS", "Particle integration", "Интеграция частиц",
-+            "A quarter was part of the smooth Galaxy A55 setup.", "Четверть входила в плавную настройку Galaxy A55.", listOf(1, 2, 4), 4),
++            "Particle movement physics. A quarter: same look, less work.", "Четверть входила в плавную настройку Galaxy A55.", listOf(1, 2, 4), 4),
 +    )
 +
 +    /** The functions whose back-to-back dispatches run without a barrier when "GPU waits" is on. */
 +    val noBarrier: List<String> = listOf("UpdateCS", "EmitCS", "CalculateGpuRibbonLighting", "CS_MiniClusterFrustumTest",
-+        "CS_MiniClusterCompaction", "CS_InstancingCompaction", "CS_DrawIndirectArgumentFill")
++        "CS_MiniClusterCompaction", "CS_InstancingCompaction", "CS_DrawIndirectArgumentFill",
++        // Gato13: cloth physics, skinning and blood waits measured in the 2026-12-18/19 logs.
++        // BlurCS and CS_Deform stay out: removing their waits made white textures flicker.
++        "CS_SolveCollisionEdge", "CS_SolveCollisionShape", "CS_MergeMovement", "CS_SolveRange",
++        "CS_SolveConstraint", "CS_UpdatePosition", "CSCalculateNormal", "CS_SkinningMeshTransform",
++        "CS_BloodshedSim", "CS_BloodshedSim2", "CS_MiniClusterBoundingBox")
 +
 +    fun rateLabel(r: Int): String = when (r) {
 +        1 -> tr("Full", "Полный", "Повний")
