@@ -154,7 +154,7 @@ new file mode 100644
 index 0000000..64ad518
 --- /dev/null
 +++ b/android-app/src/main/kotlin/com/K1rAQu/Machlator/HeavyEffects.kt
-@@ -0,0 +1,226 @@
+@@ -0,0 +1,271 @@
 +package com.K1rAQu.Machlator
 +
 +import java.io.File
@@ -184,7 +184,7 @@ index 0000000..64ad518
 +    }
 +
 +    /** Lines of the rules file that are settings, not effects (Resident Evil Village's time fix, ...). */
-+    private val notEffects = setOf("nobarrier", "env", "re8maxdelta", "re8timefix", "vrs")
++    private val notEffects = setOf("nobarrier", "env", "re8maxdelta", "re8timefix", "vrs", "vrsq")
 +
 +    private val ruleLine = Regex("^\\s*(\\S+)\\s+(\\d+)\\s*(#.*)?$")
 +
@@ -255,7 +255,40 @@ index 0000000..64ad518
 +        return 0
 +    }
 +
-+    fun isVrsLine(line: String): Boolean = line.trim().startsWith("vrs ")
++    fun isVrsLine(line: String): Boolean =
++        line.trim().startsWith("vrs ") || line.trim().startsWith("vrsq ")
++
++    /** "vrsq <0..100>" of the rules file: VRS sharpness slider (Gato14). 100 = sharpest. -1 = not set. */
++    fun readVrsSharpness(gameRoot: String): Int {
++        val f = File(gameRoot, RULES_FILE)
++        if (!f.isFile) return -1
++        for (raw in runCatching { f.readLines() }.getOrDefault(emptyList())) {
++            val p = raw.substringBefore('#').trim().split(Regex("\\s+"))
++            if (p.size == 2 && p[0] == "vrsq") return p[1].toIntOrNull()?.coerceIn(0, 100) ?: -1
++        }
++        return -1
++    }
++
++    /** Writes "vrsq" as the FIRST line (Gato14: at the end of a full Village file it was never read). */
++    fun writeVrsSharpness(gameRoot: String, sharpness: Int): Boolean = runCatching {
++        val f = File(gameRoot, RULES_FILE)
++        val lines = (if (f.isFile) f.readLines() else emptyList()).filterNot { isVrsLine(it) }.toMutableList()
++        lines.add(0, "vrsq ${sharpness.coerceIn(0, 100)}")
++        val text = lines.joinToString("\n") + "\n"
++        val tmp = File(gameRoot, "$RULES_FILE.tmp")
++        tmp.writeText(text)
++        if (!tmp.renameTo(f)) { f.writeText(text); tmp.delete() }
++        true
++    }.getOrDefault(false)
++
++    /** The hardware rate a sharpness value maps to, for the slider label. */
++    fun vrsRateLabel(sharpness: Int): String = when {
++        sharpness >= 90 -> "1x1"
++        sharpness >= 65 -> "1x2"
++        sharpness >= 40 -> "2x1"
++        sharpness >= 15 -> "2x2"
++        else -> "2x2 max"
++    }
 +
 +    fun writeVrs(gameRoot: String, level: Int): Boolean = runCatching {
 +        val f = File(gameRoot, RULES_FILE)
@@ -318,6 +351,7 @@ index 0000000..64ad518
 +                        "Увімкніть «Діагностика продуктивності» (Налагодження), пограйте 10 секунд і відкрийте знову."))
 +            return
 +        }
++        h.groupHeader(tr("Lighting and effects (automatic)", "Свет и эффекты (авто)", "Світло та ефекти (авто)"))
 +        h.row(tr("Heavy effects (automatic)", "Тяжёлые эффекты (авто)", "Важкі ефекти (авто)"),
 +            tr("Measured in this game. Half / A quarter run an effect less often: more FPS, but it may flicker or lag " +
 +                "behind. If something looks wrong, set it back to Full.",
@@ -356,7 +390,14 @@ index 0000000..64ad518
 +    h.row(tr("Restore defaults", "Сбросить настройки", "Скинути налаштування"), sub, b)
 +}
 +
-+/** Gato626 build: "Shading quality (VRS)" for any game: fewer pixel shader runs in the game's passes. */
++/** Gato14: a group header row, so the panel reads as sections (sky, lighting, particles, ...). */
++internal fun OverlayHost.groupHeader(title: String, sub: String = "") {
++    row(title.uppercase(), sub)
++}
++
++/** Gato626 build: "Shading quality (VRS)" for any game: fewer pixel shader runs in the game's passes.
++ *  Gato14: a 0-100 sharpness slider instead of fixed levels (even the lightest level blurred too much
++ *  at 960x540). 100 = sharpest (1x1, VRS off in effect), 75 = 1x2, 50 = 2x1, 25 = 2x2, 0 = strongest. */
 +internal object VrsPage {
 +    val builders: Map<String, OverlayBuilder> = mapOf("vrs" to ::vrs)
 +
@@ -364,21 +405,25 @@ index 0000000..64ad518
 +    private fun vrs(h: OverlayHost, item: OverlayItem) {
 +        val root = h.facts.gameRoot
 +        if (root.isEmpty()) return
-+        val labels = listOf(tr("Off", "Выкл", "Вимк"), tr("Light (2x1)", "Лёгкое (2x1)", "Легке (2x1)"),
-+            tr("Medium (2x2)", "Среднее (2x2)", "Середнє (2x2)"), tr("Strong", "Сильное", "Сильне"))
-+        lateinit var sel: OverlaySelect
-+        sel = h.selectRow(tr("Shading quality (VRS)", "Качество затенения (VRS)", "Якість затінення (VRS)"),
-+            tr("Shades blocks of pixels at once in the game's own passes (not the HUD): more FPS in pixel-heavy " +
-+                "scenes, a softer picture. Changes within 2 s.",
-+                "Затеняет блоки пикселей сразу (кроме интерфейса): больше FPS, картинка мягче. Применяется за 2 с.",
-+                "Затінює блоки пікселів одразу (крім інтерфейсу): більше FPS, картинка м'якша. Діє за 2 с."),
-+            labels, HeavyEffects.readVrs(root)) { i ->
-+            if (!HeavyEffects.writeVrs(root, i)) {
-+                sel.row.sub(tr("Could not write ${HeavyEffects.RULES_FILE} in the game folder.",
++        h.groupHeader(tr("Textures and sharpness", "Текстуры и резкость", "Текстури та різкість"),
++            tr("How sharp the 3D picture is shaded. The HUD and menus are never touched.",
++                "Насколько резко затеняется 3D-картинка. Интерфейс не трогается.",
++                "Наскільки різко затінюється 3D-картинка. Інтерфейс не чіпається."))
++        val cur = HeavyEffects.readVrsSharpness(root).let { if (it < 0) 100 else it }
++        lateinit var slider: OverlayRow
++        slider = h.sliderRow(tr("VRS sharpness", "Резкость VRS", "Різкість VRS"),
++            tr("Higher = sharper and slower, lower = blurrier and faster. 100 is off (full sharpness). " +
++                "Start at 75 and lower it only while the picture still looks good; below 40 it gets visibly soft " +
++                "at 960x540. Applies within 2 s, no restart.",
++                "Выше = резче и медленнее, ниже = мягче и быстрее. 100 = выкл. Начните с 75.",
++                "Вище = різкіше і повільніше, нижче = м'якше і швидше. 100 = вимк. Почніть з 75."),
++            0, 100, cur, 5, { "$it % (${HeavyEffects.vrsRateLabel(it)})" }, {}) { v ->
++            if (!HeavyEffects.writeVrsSharpness(root, v)) {
++                slider.sub(tr("Could not write ${HeavyEffects.RULES_FILE} in the game folder.",
 +                    "Не удалось записать ${HeavyEffects.RULES_FILE} в папку игры.",
 +                    "Не вдалося записати ${HeavyEffects.RULES_FILE} у теку гри."), Ui.DANGER)
 +            }
-+        }
++        }.first
 +    }
 +}
 diff --git a/android-app/src/main/kotlin/com/K1rAQu/Machlator/OverlayModel.kt b/android-app/src/main/kotlin/com/K1rAQu/Machlator/OverlayModel.kt
@@ -456,7 +501,7 @@ new file mode 100644
 index 0000000..5e84d34
 --- /dev/null
 +++ b/android-app/src/main/kotlin/com/K1rAQu/Machlator/Re8Tuning.kt
-@@ -0,0 +1,167 @@
+@@ -0,0 +1,208 @@
 +package com.K1rAQu.Machlator
 +
 +import java.io.File
@@ -479,34 +524,64 @@ index 0000000..5e84d34
 +object Re8Tuning {
 +    const val FILE_NAME = "machlator_dispatch_skip.txt"
 +
-+    class Effect(val name: String, val titleEn: String, val titleRu: String, val hintEn: String, val hintRu: String,
++    class Effect(val name: String, val groupEn: String, val groupRu: String,
++                 val titleEn: String, val titleRu: String, val hintEn: String, val hintRu: String,
 +                 val rates: List<Int>, val default: Int)
 +
++    // Gato14: grouped for the panel (sky / lighting / particles / sharpness / culling), each option
++    // saying what it does, the gain and the visual risk. Defaults unchanged from gato13.
 +    val effects: List<Effect> = listOf(
-+        Effect("CalculateGpuRibbonLighting", "Particle lighting", "Освещение частиц",
-+            "Light on snow, smoke and sparks (about 7 ms a frame at full rate).",
-+            "Свет на снеге, дыме и искрах (около 7 мс на кадр в полном режиме).", listOf(1, 2, 4), 4),
-+        Effect("EmitCS", "New particles", "Новые частицы",
-+            "Half: fewer snowflakes and less smoke, and every particle pass gets lighter.",
-+            "Половина: меньше снега и дыма, все проходы частиц легче.", listOf(1, 2), 2),
-+        Effect("IndirectIlluminationCS", "Indirect lighting", "Непрямое освещение",
-+            "About 2 ms. Half: textures around the player may flicker a little.",
-+            "Около 2 мс. Половина: текстуры вокруг игрока могут слегка мерцать.", listOf(1, 2), 1),
-+        Effect("InjectShadedVolumeDataCS", "Fog and sky", "Туман и небо",
-+            "About 5 ms. Half: the sky flickers.", "Около 5 мс. Половина: небо мерцает.", listOf(1, 2), 1),
-+        Effect("UpdateCS", "Particle update", "Обновление частиц",
-+            "A quarter was part of the smooth Galaxy A55 setup.", "Четверть входила в плавную настройку Galaxy A55.", listOf(1, 2, 4), 4),
-+        Effect("CS_MiniClusterFrustumTest", "Culling test", "Проверка отсечения",
-+            "Tests which pieces of the scene are on screen. A quarter: big saving, same look. Full if objects pop in late.", "Четверть входила в плавную настройку Galaxy A55.", listOf(1, 2, 4), 4),
-+        Effect("CS_MiniClusterCompaction", "Culling compaction", "Уплотнение отсечения",
-+            "Organizes the culling result. Keep it at the same rate as Culling test.", "Четверть входила в плавную настройку Galaxy A55.", listOf(1, 2, 4), 4),
-+        Effect("PostUpdateRibbonLengthCS", "Ribbon length", "Длина лент",
-+            "Length of particle ribbons (smoke and blood trails). A quarter: same look.", "Четверть входила в плавную настройку Galaxy A55.", listOf(1, 2, 4), 4),
-+        Effect("CAS_CS", "Sharpening (CAS)", "Резкость (CAS)",
-+            "Extra image sharpening every frame. Off: a touch softer, saves GPU. Try Off first when FPS drops.",
-+            "Дополнительная резкость каждый кадр. Выкл: чуть мягче, экономит GPU.", listOf(1, 0), 1),
-+        Effect("IntegrateCS", "Particle integration", "Интеграция частиц",
-+            "Particle movement physics. A quarter: same look, less work.", "Четверть входила в плавную настройку Galaxy A55.", listOf(1, 2, 4), 4),
++        Effect("InjectShadedVolumeDataCS", "Sky and fog", "Небо и туман", "Fog and sky", "Туман и небо",
++            "Sun rays through the fog and the sky, about 5 ms a frame: the single heaviest effect. " +
++                "Keep Full: at Half the sky flickers (tested). Only lower it to see the cost yourself.",
++            "Лучи солнца в тумане и небо, около 5 мс. Оставьте «Полный»: на «Половине» небо мерцает.",
++            listOf(1, 2), 1),
++        Effect("IndirectIlluminationCS", "Lighting", "Освещение", "Indirect lighting", "Непрямое освещение",
++            "Bounced light on walls and ground, about 2 ms. Half saves about 1 ms; textures around " +
++                "the player may flicker a little. A quarter saves more and flickers more.",
++            "Отражённый свет, около 2 мс. Половина экономит ~1 мс, текстуры рядом могут мерцать.",
++            listOf(1, 2, 4), 1),
++        Effect("CalculateGpuRibbonLighting", "Lighting", "Освещение", "Particle lighting", "Освещение частиц",
++            "Light on snow, smoke and sparks, about 7 ms at Full. A quarter is the smooth Galaxy A55 " +
++                "setting and looks the same; Full is the first thing to check if FPS drops.",
++            "Свет на снеге, дыме и искрах, около 7 мс в полном режиме. Четверть выглядит так же.",
++            listOf(1, 2, 4), 4),
++        Effect("EmitCS", "Particles", "Частицы", "New particles", "Новые частицы",
++            "Creates new snow, smoke and blood particles. Half: fewer particles alive, and every " +
++                "particle pass gets lighter. Nothing is removed, there is just less of it.",
++            "Создание снега, дыма и крови. Половина: частиц меньше, все проходы легче.",
++            listOf(1, 2), 2),
++        Effect("UpdateCS", "Particles", "Частицы", "Particle update", "Обновление частиц",
++            "Moves and ages the particles each frame. A quarter was part of the smooth Galaxy A55 " +
++                "setup; at Full it is one of the heaviest particle costs.",
++            "Движение частиц. Четверть входила в плавную настройку Galaxy A55.",
++            listOf(1, 2, 4), 4),
++        Effect("IntegrateCS", "Particles", "Частицы", "Particle integration", "Интеграция частиц",
++            "Particle movement physics (falling snow, drifting smoke). A quarter: same look, less work.",
++            "Физика движения частиц. Четверть: вид тот же, работы меньше.",
++            listOf(1, 2, 4), 4),
++        Effect("PostUpdateRibbonLengthCS", "Particles", "Частицы", "Ribbon length", "Длина лент",
++            "Length of particle ribbons (smoke and blood trails). A quarter: same look. " +
++                "Blood and weapon smoke stay on at every rate.",
++            "Длина лент частиц (дым, кровь). Четверть: вид тот же.",
++            listOf(1, 2, 4), 4),
++        Effect("CAS_CS", "Textures and sharpness", "Текстуры и резкость", "Sharpening (CAS)", "Резкость (CAS)",
++            "Extra image sharpening every frame. Off: a touch softer, saves GPU. " +
++                "Try Off first when FPS drops; turn it back on if the picture looks washed out.",
++            "Дополнительная резкость каждый кадр. Выкл: чуть мягче, экономит GPU.",
++            listOf(1, 0), 1),
++        Effect("CS_MiniClusterFrustumTest", "Rendering and culling", "Рендер и отсечение",
++            "Culling test", "Проверка отсечения",
++            "Tests which pieces of the scene are on screen: this is the render-distance work. " +
++                "A quarter is a big saving with the same look. An eighth saves more in wide views " +
++                "but objects may pop in late when you turn the camera; go back to A quarter if they do.",
++            "Проверка, что видно на экране. Четверть: большая экономия, вид тот же.",
++            listOf(1, 2, 4, 8), 4),
++        Effect("CS_MiniClusterCompaction", "Rendering and culling", "Рендер и отсечение",
++            "Culling compaction", "Уплотнение отсечения",
++            "Organizes the culling result for drawing. Keep it at the same rate as Culling test.",
++            "Организация результата отсечения. Держите ту же частоту, что и проверку.",
++            listOf(1, 2, 4, 8), 4),
 +    )
 +
 +    /** The functions whose back-to-back dispatches run without a barrier when "GPU waits" is on. */
@@ -522,6 +597,7 @@ index 0000000..5e84d34
 +        1 -> tr("Full", "Полный", "Повний")
 +        2 -> tr("Half", "Половина", "Половина")
 +        4 -> tr("A quarter", "Четверть", "Чверть")
++        8 -> tr("An eighth", "Восьмая", "Восьма")
 +        0 -> tr("Off", "Выкл", "Вимк")
 +        else -> "1/$r"
 +    }
@@ -590,7 +666,12 @@ index 0000000..5e84d34
 +                    "Не вдалося записати ${Re8Tuning.FILE_NAME} у теку гри."), Ui.DANGER)
 +            }
 +        }
++        var lastGroup = ""
 +        for (e in Re8Tuning.effects) {
++            if (e.groupEn != lastGroup) {
++                lastGroup = e.groupEn
++                h.groupHeader(tr(e.groupEn, e.groupRu, e.groupEn))
++            }
 +            val cur = st.rates[e.name] ?: e.default
 +            val idx = e.rates.indexOf(cur).let { if (it < 0) e.rates.indexOf(e.default) else it }
 +            lateinit var row: OverlayRow
@@ -600,6 +681,11 @@ index 0000000..5e84d34
 +                save(row)
 +            }.row
 +        }
++        h.groupHeader(tr("GPU waits", "Ожидания GPU", "Очікування GPU"),
++            tr("These never remove an effect: blood, smoke and cloth still run, the GPU just stops " +
++                "waiting between repeated passes.",
++                "Эффекты не убираются: кровь и дым остаются, GPU просто не ждёт между проходами.",
++                "Ефекти не прибираються: кров і дим лишаються, GPU просто не чекає між проходами."))
 +        lateinit var nbRow: OverlayRow
 +        nbRow = h.switchRow(tr("Fewer GPU waits", "Меньше ожиданий GPU", "Менше очікувань GPU"),
 +            tr("Repeated culling and particle passes run together instead of one after another. Nothing visible " +
@@ -1446,7 +1532,7 @@ index a8d4ee2..eef8637 100644
          static std::atomic<uint32_t> s_warn{0};
          if (s_warn.fetch_add(1, std::memory_order_relaxed) < 5) {
              MLR_LOGE("MLR_MTL", "Buffer '%s' at 0x%llx (+%llu) is above the shader pointer guard limit 0x%llx: "
-@@ -1083,6 +1085,20 @@ struct DynDepthStencilFns {
+@@ -1083,6 +1085,42 @@ struct DynDepthStencilFns {
      bool ok = false;
  };
  DynDepthStencilFns g_dyn_ds;
@@ -1455,6 +1541,9 @@ index a8d4ee2..eef8637 100644
 +// 0 = off (1x1), 1 = 2x1, 2 = 2x2, 3 = the largest rate the driver has up to 4x4 (else 2x2).
 +PFN_vkCmdSetFragmentShadingRateKHR g_pfn_set_fsr = nullptr;
 +std::atomic<int> g_vrs_level{0};
++// Gato14: "vrsq <0..100>" sharpness slider; -1 = not set (legacy "vrs <level>" rules).
++std::atomic<int> g_vrs_sharpness{-1};
++std::atomic<bool> g_vrs_applied_logged{false};
 +VkExtent2D g_vrs_strong{2, 2};
 +VkExtent2D vrs_rate_for_level(int lvl) {
 +    switch (lvl) {
@@ -1463,6 +1552,25 @@ index a8d4ee2..eef8637 100644
 +        case 3: return g_vrs_strong;
 +        default: return {1, 1};
 +    }
++}
++// Gato14: sharpness 100 = 1x1 (sharpest, VRS off in effect), 75 = 1x2, 50 = 2x1, 25 = 2x2,
++// 0 = strongest rate the driver has (2x2 on the Xclipse RADV). Bands, because the hardware
++// only has these rates; the slider still gives one control from sharp/slow to soft/fast.
++VkExtent2D vrs_rate_for_sharpness(int q) {
++    if (q >= 90) return {1, 1};
++    if (q >= 65) return {1, 2};
++    if (q >= 40) return {2, 1};
++    if (q >= 15) return {2, 2};
++    return g_vrs_strong;
++}
++VkExtent2D vrs_current_rate() {
++    const int q = g_vrs_sharpness.load(std::memory_order_relaxed);
++    if (q >= 0) return vrs_rate_for_sharpness(q);
++    return vrs_rate_for_level(g_vrs_level.load(std::memory_order_relaxed));
++}
++bool vrs_wanted() {
++    const VkExtent2D r = vrs_current_rate();
++    return r.width > 1 || r.height > 1;
 +}
  // false = marker machlator_no_depth_clamp (MetalDebugOptions::depth_clamp): Clamp requests get VK_FALSE, as on a
  // driver without dynamic depth clamp. HotStat kHotDepthClampStates counts raster-state flushes that asked for Clamp.
@@ -1652,7 +1760,7 @@ index 8af47b6..d9c156f 100644
      if (!cb->xfer_pending) {
          VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
          mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-@@ -1601,7 +1616,191 @@ void split_cmd_buf_after_heavy_compute_locked(MlrMTLCommandBuffer* cb) MLR_REQUI
+@@ -1601,7 +1616,206 @@ void split_cmd_buf_after_heavy_compute_locked(MlrMTLCommandBuffer* cb) MLR_REQUI
  }
  
  // A compute shader whose dispatches a game's profile checks first (set_dispatch_guard); false = this dispatch is skipped.
@@ -1666,7 +1774,7 @@ index 8af47b6..d9c156f 100644
 +    uint32_t every = 1;
 +    bool nobarrier = false;  // "nobarrier <Name>": no compute -> compute barrier between two dispatches of it in a row
 +};
-+constexpr size_t kMaxRules = 32;
++constexpr size_t kMaxRules = 128;  // Gato14: was 32, which truncated the file before its last lines
 +std::mutex g_mtx;
 +std::shared_ptr<const std::vector<Rule>> g_rules;  // read with std::atomic_load
 +std::atomic<int64_t> g_checked_ns{0};
@@ -1684,32 +1792,47 @@ index 8af47b6..d9c156f 100644
 +void reload_locked(const std::string& p) {
 +    auto rules = std::make_shared<std::vector<Rule>>();
 +    int vrs = 0;  // "vrs <0..3>": fragment shading rate of the game's passes (Gato626 build)
++    int vrsq = -1;  // "vrsq <0..100>": VRS sharpness slider (Gato14); wins over "vrs" when present
 +    if (FILE* f = std::fopen(p.c_str(), "r")) {
 +        char line[512];
-+        while (std::fgets(line, sizeof(line), f) && rules->size() < kMaxRules) {
++        // Gato14: scan the WHOLE file. Stopping at kMaxRules rules meant a full Village file
++        // (32+ rules) never reached the "vrs" line the panel appends at the end: VRS stayed off.
++        while (std::fgets(line, sizeof(line), f)) {
 +            if (char* hash = std::strchr(line, '#')) *hash = '\0';
 +            char name[256] = {};
 +            char name2[256] = {};
 +            unsigned every = 1;
 +            unsigned lvl = 0;
++            if (std::sscanf(line, " vrsq %u", &lvl) == 1) {
++                vrsq = static_cast<int>(lvl > 100 ? 100 : lvl);
++                continue;
++            }
 +            if (std::sscanf(line, " vrs %u", &lvl) == 1) {
 +                vrs = static_cast<int>(lvl > 3 ? 3 : lvl);
 +                continue;
 +            }
 +            if (std::sscanf(line, " env %255s", name2) == 1) continue;  // read at launch (game_runner.cpp)
 +            if (std::sscanf(line, "nobarrier %255s", name2) == 1 && name2[0]) {
-+                rules->push_back({name2, 1u, true});
++                if (rules->size() < kMaxRules) rules->push_back({name2, 1u, true});
 +                continue;
 +            }
 +            const int n = std::sscanf(line, "%255s %u", name, &every);
 +            if (n < 1 || !name[0]) continue;
-+            rules->push_back({name, n >= 2 ? every : 1u, false});
++            if (rules->size() < kMaxRules) rules->push_back({name, n >= 2 ? every : 1u, false});
 +        }
 +        std::fclose(f);
 +    }
-+    if (g_vrs_level.exchange(vrs, std::memory_order_relaxed) != vrs) {
-+        MLR_LOGI(kTag, "VRS (shading rate of the game's passes): level %d%s", vrs,
-+                 g_pfn_set_fsr ? "" : " (not available on this driver: no effect)");
++    const bool vrs_changed = g_vrs_level.exchange(vrs, std::memory_order_relaxed) != vrs ||
++                             g_vrs_sharpness.exchange(vrsq, std::memory_order_relaxed) != vrsq;
++    if (vrs_changed) {
++        g_vrs_applied_logged.store(false, std::memory_order_relaxed);
++        const VkExtent2D r = vrs_current_rate();
++        if (vrsq >= 0)
++            MLR_LOGI(kTag, "VRS: applied sharpness %d, rate %ux%u%s", vrsq, r.width, r.height,
++                     g_pfn_set_fsr ? "" : " (not available on this driver: no effect)");
++        else
++            MLR_LOGI(kTag, "VRS: applied level %d, rate %ux%u%s", vrs, r.width, r.height,
++                     g_pfn_set_fsr ? "" : " (not available on this driver: no effect)");
 +    }
 +    for (size_t i = 0; i < kMaxRules; ++i) {
 +        g_skipped[i].store(0, std::memory_order_relaxed);
@@ -1871,7 +1994,7 @@ diff --git a/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl b/runti
 index c0dd293..3b6c531 100644
 --- a/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl
 +++ b/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl
-@@ -1132,6 +1132,22 @@ void* cb_render_encoder_impl(MlrMTLCommandBuffer* cb, MlrMTLRenderPassDescriptor
+@@ -1132,6 +1132,25 @@ void* cb_render_encoder_impl(MlrMTLCommandBuffer* cb, MlrMTLRenderPassDescriptor
      sync_test::full_barrier(cb->cmd, sync_test::kRpBegin);
      vkCmdBeginRenderPass(cb->cmd, &rpbi, parallel ? VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS : VK_SUBPASS_CONTENTS_INLINE);
      enc->in_render_pass = true;
@@ -1880,13 +2003,16 @@ index c0dd293..3b6c531 100644
 +    // went unreadable when every pass but the drawable got it (2026-12-15). Never the drawable nor what frame
 +    // generation reads as the game's frame.
 +    if (g_pfn_set_fsr) {
-+        const int lvl = g_vrs_level.load(std::memory_order_relaxed);
-+        bool vrs_ok = lvl > 0 && n_color > 0 && sig.ds != VK_FORMAT_UNDEFINED && ext.width >= 320 &&
++        bool vrs_ok = vrs_wanted() && n_color > 0 && sig.ds != VK_FORMAT_UNDEFINED && ext.width >= 320 &&
 +                      ext.height >= 180;
 +        for (MlrMTLTexture* t : att_tex) {
 +            if (t && (t->is_swapchain_image || t->fg_drawable)) vrs_ok = false;
 +        }
-+        const VkExtent2D r = vrs_ok ? vrs_rate_for_level(lvl) : VkExtent2D{1, 1};
++        const VkExtent2D r = vrs_ok ? vrs_current_rate() : VkExtent2D{1, 1};
++        if (vrs_ok && !g_vrs_applied_logged.exchange(true, std::memory_order_relaxed))
++            MLR_LOGI(kTag, "VRS: rate %ux%u sent to a %ux%u game pass (sharpness %d, level %d)", r.width, r.height,
++                     ext.width, ext.height, g_vrs_sharpness.load(std::memory_order_relaxed),
++                     g_vrs_level.load(std::memory_order_relaxed));
 +        enc->vrs_w = static_cast<uint8_t>(r.width);
 +        enc->vrs_h = static_cast<uint8_t>(r.height);
 +        enc->vrs_sent = false;
