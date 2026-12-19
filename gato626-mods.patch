@@ -138,10 +138,18 @@ index 0000000..6c821cc
 +    }
 +}
 diff --git a/android-app/src/main/kotlin/com/K1rAQu/Machlator/GameActivity.kt b/android-app/src/main/kotlin/com/K1rAQu/Machlator/GameActivity.kt
-index a0c37db..bce77d2 100644
+index a0c37db..b6199d3 100644
 --- a/android-app/src/main/kotlin/com/K1rAQu/Machlator/GameActivity.kt
 +++ b/android-app/src/main/kotlin/com/K1rAQu/Machlator/GameActivity.kt
-@@ -1237,6 +1237,7 @@ class GameActivity : Activity(), SurfaceHolder.Callback {
+@@ -1088,6 +1088,7 @@ class GameActivity : Activity(), SurfaceHolder.Callback {
+     }
+ 
+     override fun onCreate(savedInstanceState: Bundle?) {
++        GatoCredit.exportForLog(this)
+         super.onCreate(savedInstanceState)
+         front = this
+         // This screen comes up on the picture the launcher already shows (the same LoadingView): no animation of its
+@@ -1237,6 +1238,7 @@ class GameActivity : Activity(), SurfaceHolder.Callback {
              version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "",
              logPath = intent.getStringExtra(EXTRA_LOG_PATH) ?: "",
              gameName = GameLibrary.current?.name ?: "",
@@ -149,12 +157,119 @@ index a0c37db..bce77d2 100644
              debugMode = live.debugMode,
              mfxKnown = metalFx != null,
              mfxNamed = metalFx?.upscalerNamed == true,
+diff --git a/android-app/src/main/kotlin/com/K1rAQu/Machlator/GatoCredit.kt b/android-app/src/main/kotlin/com/K1rAQu/Machlator/GatoCredit.kt
+new file mode 100644
+index 0000000..005ff62
+--- /dev/null
++++ b/android-app/src/main/kotlin/com/K1rAQu/Machlator/GatoCredit.kt
+@@ -0,0 +1,101 @@
++package com.K1rAQu.Machlator
++
++import android.content.Context
++import android.graphics.Typeface
++import android.text.SpannableStringBuilder
++import android.text.Spanned
++import android.text.style.ForegroundColorSpan
++import android.text.style.StyleSpan
++import android.view.Gravity
++import android.widget.LinearLayout
++import android.widget.TextView
++import android.content.pm.PackageManager
++import java.security.MessageDigest
++
++/** Public Gato626 build: the author's credit on the splash screen and in Settings > About. */
++object GatoCredit {
++    const val AUTHOR = "Gato626"
++    const val AUTHOR_FULL = "Gato626 (Carlos)"
++
++    // SHA-256 of Gato626's signing certificate. A copy signed with any other key cannot show "original": only the
++    // owner of that key can sign an APK whose certificate has this hash. Nothing is ever blocked by this check.
++    private const val OWN_CERT = "0c6c792c63332f9d627f10549499ac6c503386f7204e81169d686c954c83020a"
++
++    @Volatile private var cached: Boolean? = null
++
++    /** True when this APK is signed with Gato626's key (computed once). */
++    fun isOriginal(ctx: Context): Boolean = cached ?: runCatching {
++        val info = ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
++        val signers = info.signingInfo?.apkContentsSigners ?: emptyArray()
++        signers.any { sig ->
++            MessageDigest.getInstance("SHA-256").digest(sig.toByteArray()).joinToString("") { "%02x".format(it) } ==
++                OWN_CERT
++        }
++    }.getOrDefault(false).also { cached = it }
++
++    fun signatureText(ctx: Context): String = if (isOriginal(ctx))
++        (if (pt()) "Build original Gato626" else "Original Gato626 build")
++    else (if (pt()) "Cópia reassinada por terceiros" else "Copy re-signed by a third party")
++
++    fun version(ctx: Context): String =
++        runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "?"
++
++    /** Put into the environment before the runtime starts, so the game log says it on its first lines. */
++    fun exportForLog(ctx: Context) {
++        runCatching {
++            android.system.Os.setenv("MACHLATOR_GATO_SIG",
++                if (isOriginal(ctx)) "Build original Gato626 (Gato626 key)" else "Copia reassinada por terceiros (not Gato626 key)",
++                true)
++        }
++    }
++
++    private fun pt(): Boolean = java.util.Locale.getDefault().language == "pt"
++
++    private fun credit(prefix: String): CharSequence = SpannableStringBuilder().apply {
++        append(prefix, ForegroundColorSpan(Ui.MUTED), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
++        val start = length
++        append(AUTHOR)
++        setSpan(ForegroundColorSpan(Ui.ACCENT), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
++        setSpan(StyleSpan(Typeface.BOLD), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
++    }
++
++    fun splashLine(ctx: Context, landscape: Boolean): TextView = TextView(ctx).apply {
++        text = credit(if (pt()) "Modificado por " else "Modified by ")
++        textSize = 14f
++        letterSpacing = 0.04f
++        gravity = if (landscape) Gravity.START else Gravity.CENTER
++        setPadding(0, (8 * ctx.resources.displayMetrics.density).toInt(), 0, 0)
++    }
++
++    fun aboutCard(ctx: Context, ui: UiKit, into: LinearLayout) {
++        into.addView(ui.stat(if (pt()) "Modificado por" else "Modified by", AUTHOR_FULL, Ui.ACCENT))
++        into.addView(ui.stat(if (pt()) "Assinatura" else "Signature", signatureText(ctx),
++            if (isOriginal(ctx)) Ui.ACCENT else Ui.DANGER))
++        into.addView(ui.body(
++            if (pt()) "O que esta build adiciona (por $AUTHOR):\n" +
++                "• Correções para Exynos (GPU Xclipse) e o driver RADV\n" +
++                "• Vídeos dos jogos funcionando no Exynos\n" +
++                "• Proteção contra o driver travar ao montar shaders\n" +
++                "• Correções de compatibilidade (Control, Sniper Elite 4)"
++            else "What this build adds (by $AUTHOR):\n" +
++                "• Fixes for Exynos (Xclipse GPU) and the RADV driver\n" +
++                "• Game videos working on Exynos\n" +
++                "• Protection against driver hangs while building shaders\n" +
++                "• Compatibility fixes (Control, Sniper Elite 4)",
++            Ui.TEXT, 12f))
++        into.addView(ui.body(
++            if (pt()) "Machlator original: K1rAQu (código aberto, licença MIT). Todo o mérito do emulador é dele."
++            else "Original Machlator: K1rAQu (open source, MIT licence). All credit for the emulator is his.",
++            Ui.DIM, 12f))
++    }
++
++    /** In-game panel: one fixed row at the top of the first page. */
++    val builders: Map<String, OverlayBuilder> = mapOf("gato_credit" to ::panelRow)
++
++    @Suppress("UNUSED_PARAMETER")
++    private fun panelRow(h: OverlayHost, item: OverlayItem) {
++        val a = h.activity
++        h.row((if (pt()) "Build por " else "Build by ") + AUTHOR_FULL + " · " + version(a),
++            signatureText(a) + (if (pt()) " · base Machlator de K1rAQu (MIT)" else " · based on Machlator by K1rAQu (MIT)"))
++    }
++}
 diff --git a/android-app/src/main/kotlin/com/K1rAQu/Machlator/HeavyEffects.kt b/android-app/src/main/kotlin/com/K1rAQu/Machlator/HeavyEffects.kt
 new file mode 100644
-index 0000000..64ad518
+index 0000000..303ad21
 --- /dev/null
 +++ b/android-app/src/main/kotlin/com/K1rAQu/Machlator/HeavyEffects.kt
-@@ -0,0 +1,271 @@
+@@ -0,0 +1,290 @@
 +package com.K1rAQu.Machlator
 +
 +import java.io.File
@@ -184,7 +299,7 @@ index 0000000..64ad518
 +    }
 +
 +    /** Lines of the rules file that are settings, not effects (Resident Evil Village's time fix, ...). */
-+    private val notEffects = setOf("nobarrier", "env", "re8maxdelta", "re8timefix", "vrs", "vrsq")
++    private val notEffects = setOf("nobarrier", "env", "re8maxdelta", "re8timefix", "vrs", "vrsq", "vrsi")
 +
 +    private val ruleLine = Regex("^\\s*(\\S+)\\s+(\\d+)\\s*(#.*)?$")
 +
@@ -255,25 +370,36 @@ index 0000000..64ad518
 +        return 0
 +    }
 +
-+    fun isVrsLine(line: String): Boolean =
-+        line.trim().startsWith("vrs ") || line.trim().startsWith("vrsq ")
-+
-+    /** "vrsq <0..100>" of the rules file: VRS sharpness slider (Gato14). 100 = sharpest. -1 = not set. */
-+    fun readVrsSharpness(gameRoot: String): Int {
-+        val f = File(gameRoot, RULES_FILE)
-+        if (!f.isFile) return -1
-+        for (raw in runCatching { f.readLines() }.getOrDefault(emptyList())) {
-+            val p = raw.substringBefore('#').trim().split(Regex("\\s+"))
-+            if (p.size == 2 && p[0] == "vrsq") return p[1].toIntOrNull()?.coerceIn(0, 100) ?: -1
-+        }
-+        return -1
++    fun isVrsLine(line: String): Boolean = line.trim().let {
++        it.startsWith("vrs ") || it.startsWith("vrsq ") || it.startsWith("vrsi ")
 +    }
 +
-+    /** Writes "vrsq" as the FIRST line (Gato14: at the end of a full Village file it was never read). */
-+    fun writeVrsSharpness(gameRoot: String, sharpness: Int): Boolean = runCatching {
++    /**
++     * Gato15: VRS intensity 0..100 ("vrsi"): 0 = off, higher = stronger. Gato14 wrote "vrsq" (sharpness, the
++     * other way round): read as 100 - vrsq. Old "vrs <0..3>" levels: 0/33/66/100. Nothing set = 0 (off).
++     */
++    fun readVrsIntensity(gameRoot: String): Int {
++        val f = File(gameRoot, RULES_FILE)
++        if (!f.isFile) return 0
++        var legacy = 0
++        for (raw in runCatching { f.readLines() }.getOrDefault(emptyList())) {
++            val p = raw.substringBefore('#').trim().split(Regex("\\s+"))
++            if (p.size != 2) continue
++            val v = p[1].toIntOrNull() ?: continue
++            when (p[0]) {
++                "vrsi" -> return v.coerceIn(0, 100)
++                "vrsq" -> legacy = 100 - v.coerceIn(0, 100)
++                "vrs" -> if (legacy == 0) legacy = (v.coerceIn(0, 3) * 100 + 2) / 3
++            }
++        }
++        return legacy
++    }
++
++    /** Writes "vrsi <0..100>" as the first line; every old VRS line goes. */
++    fun writeVrsIntensity(gameRoot: String, intensity: Int): Boolean = runCatching {
 +        val f = File(gameRoot, RULES_FILE)
 +        val lines = (if (f.isFile) f.readLines() else emptyList()).filterNot { isVrsLine(it) }.toMutableList()
-+        lines.add(0, "vrsq ${sharpness.coerceIn(0, 100)}")
++        lines.add(0, "vrsi ${intensity.coerceIn(0, 100)}")
 +        val text = lines.joinToString("\n") + "\n"
 +        val tmp = File(gameRoot, "$RULES_FILE.tmp")
 +        tmp.writeText(text)
@@ -281,13 +407,11 @@ index 0000000..64ad518
 +        true
 +    }.getOrDefault(false)
 +
-+    /** The hardware rate a sharpness value maps to, for the slider label. */
-+    fun vrsRateLabel(sharpness: Int): String = when {
-+        sharpness >= 90 -> "1x1"
-+        sharpness >= 65 -> "1x2"
-+        sharpness >= 40 -> "2x1"
-+        sharpness >= 15 -> "2x2"
-+        else -> "2x2 max"
++    /** What the GPU really gets for an intensity (same bands as vrs_rate_for_intensity in the runtime). */
++    fun vrsRateLabel(intensity: Int): String = when {
++        intensity <= 0 -> gt("desligado", "off")
++        intensity < 50 -> gt("leve, 2x1", "light, 2x1")
++        else -> gt("forte, 2x2", "strong, 2x2")
 +    }
 +
 +    fun writeVrs(gameRoot: String, level: Int): Boolean = runCatching {
@@ -338,66 +462,73 @@ index 0000000..64ad518
 +        if (root.isEmpty()) return
 +        val list = HeavyEffects.entries(h.facts.gameName, root)
 +        val rules = HeavyEffects.readRules(root)
++        // Gato15: a game with its own block (Village, Control) shows nothing here until something was measured:
++        // the old "turn on Performance diagnostics" hint asked for the very thing that costs FPS.
++        val ownBlock = Re8Tuning.isRe8(h.facts.gameName, root) || ControlTuning.isControl(h.facts.gameName, root)
 +        if (list.isEmpty()) {
-+            h.row(tr("Heavy effects (automatic)", "Тяжёлые эффекты (авто)", "Важкі ефекти (авто)"),
++            if (ownBlock) return
++            h.groupHeader(gt("Efeitos pesados (automático)", "Heavy effects (automatic)"),
 +                if (HeavyEffects.listExists(root))
-+                    tr("No heavy compute effect measured yet: play a little and open this page again.",
-+                        "Тяжёлых эффектов пока не найдено: поиграйте немного и откройте снова.",
-+                        "Важких ефектів ще не знайдено: пограйте трохи й відкрийте знову.")
++                    gt("Nada pesado medido ainda: jogue um pouco e abra de novo.",
++                        "Nothing heavy measured yet: play a little and open this page again.")
 +                else
-+                    tr("Turn on \"Performance diagnostics\" (Debug), play for 10 seconds and open this page again: " +
-+                        "the heaviest effects of the game appear here.",
-+                        "Включите «Диагностика производительности» (Отладка), поиграйте 10 секунд и откройте снова.",
-+                        "Увімкніть «Діагностика продуктивності» (Налагодження), пограйте 10 секунд і відкрийте знову."))
++                    gt("Para medir: ligue \"Performance diagnostics\" (Debug), jogue 10 s, abra de novo e DESLIGUE " +
++                        "o diagnóstico depois (ele custa FPS).",
++                        "To measure: turn on \"Performance diagnostics\" (Debug), play 10 s, open again, then turn " +
++                            "diagnostics OFF (it costs FPS)."))
 +            return
 +        }
-+        h.groupHeader(tr("Lighting and effects (automatic)", "Свет и эффекты (авто)", "Світло та ефекти (авто)"))
-+        h.row(tr("Heavy effects (automatic)", "Тяжёлые эффекты (авто)", "Важкі ефекти (авто)"),
-+            tr("Measured in this game. Half / A quarter run an effect less often: more FPS, but it may flicker or lag " +
-+                "behind. If something looks wrong, set it back to Full.",
-+                "Измерено в этой игре. Половина / Четверть: больше FPS, но эффект может мерцать. " +
-+                    "Если что-то не так, верните «Полный».",
-+                "Виміряно в цій грі. Половина / Чверть: більше FPS, але ефект може мерехтіти. " +
-+                    "Якщо щось не так, поверніть «Повний»."))
-+        restoreRow(h, tr("Puts every effect of this list back to Full.", "Все эффекты списка снова «Полный».",
-+            "Усі ефекти списку знову «Повний».")) { HeavyEffects.resetAll(h.facts.gameName, root) }
++        h.groupHeader(gt(if (ownBlock) "Outros efeitos pesados (medidos)" else "Efeitos pesados (medidos)",
++            if (ownBlock) "Other heavy effects (measured)" else "Heavy effects (measured)"),
++            gt("Medidos neste jogo. Metade / Um quarto rodam menos vezes: mais FPS, mas pode piscar. " +
++                "Se algo ficar estranho, volte para Cheio.",
++                "Measured in this game. Half / A quarter run less often: more FPS, may flicker. Set Full back if wrong."))
 +        for (e in list.take(8)) {
 +            val cur = rules[e.name] ?: 1
 +            val idx = HeavyEffects.rates.indexOf(cur).let { if (it < 0) 0 else it }
 +            val cost = e.ms?.let { String.format(java.util.Locale.US, "%.1f ms", it) }
-+                ?: tr("not timed while skipped", "не измеряется при пропуске", "не вимірюється при пропуску")
++                ?: gt("não medido enquanto pulado", "not timed while skipped")
 +            lateinit var sel: OverlaySelect
-+            sel = h.selectRow(e.name, cost, HeavyEffects.rates.map { ControlTuning.rateLabel(it) }, idx) { i ->
++            sel = h.selectRow(e.name, cost, HeavyEffects.rates.map { Re8Tuning.rateLabel(it) }, idx) { i ->
 +                if (!HeavyEffects.setRate(root, e.name, HeavyEffects.rates[i])) {
-+                    sel.row.sub(tr("Could not write ${HeavyEffects.RULES_FILE} in the game folder.",
-+                        "Не удалось записать ${HeavyEffects.RULES_FILE} в папку игры.",
-+                        "Не вдалося записати ${HeavyEffects.RULES_FILE} у теку гри."), Ui.DANGER)
++                    sel.row.sub(gt("Não deu para gravar ${HeavyEffects.RULES_FILE} na pasta do jogo.",
++                        "Could not write ${HeavyEffects.RULES_FILE} in the game folder."), Ui.DANGER)
 +                }
 +            }
++        }
++        restoreRow(h, gt("Volta todos desta lista para Cheio.", "Puts every effect of this list back to Full.")) {
++            HeavyEffects.resetAll(h.facts.gameName, root)
 +        }
 +    }
 +}
 +
 +/** Gato626 build: a "Restore defaults" row; [reset] writes the defaults, then the page is drawn again. */
 +internal fun restoreRow(h: OverlayHost, sub: String, reset: () -> Boolean) {
-+    val b = h.ui.ghost(tr("Restore", "Сбросить", "Скинути"), Ui.ACCENT) {
++    val b = h.ui.ghost(gt("Restaurar", "Restore"), Ui.ACCENT) {
 +        val ok = reset()
-+        h.toast(if (ok) tr("Defaults restored", "Настройки по умолчанию восстановлены", "Типові налаштування відновлено")
-+            else tr("Could not write the file in the game folder", "Не удалось записать файл в папку игры",
-+                "Не вдалося записати файл у теку гри"))
++        h.toast(if (ok) gt("Padrão restaurado", "Defaults restored")
++            else gt("Não deu para gravar o arquivo na pasta do jogo", "Could not write the file in the game folder"))
 +        h.rebuild()
 +    }
-+    h.row(tr("Restore defaults", "Сбросить настройки", "Скинути налаштування"), sub, b)
++    h.row(gt("Restaurar padrão", "Restore defaults"), sub, b)
 +}
 +
-+/** Gato14: a group header row, so the panel reads as sections (sky, lighting, particles, ...). */
++/** Gato15: a group header (upper case title, one line of what the group is). */
 +internal fun OverlayHost.groupHeader(title: String, sub: String = "") {
-+    row(title.uppercase(), sub)
++    row("— " + title.uppercase() + " —", sub)
 +}
 +
-+/** Gato626 build: "Shading quality (VRS)" for any game: fewer pixel shader runs in the game's passes.
-+ *  Gato14: a 0-100 sharpness slider instead of fixed levels (even the lightest level blurred too much
-+ *  at 960x540). 100 = sharpest (1x1, VRS off in effect), 75 = 1x2, 50 = 2x1, 25 = 2x2, 0 = strongest. */
++/**
++ * Gato15: the texts of the Gato blocks in Portuguese when the phone speaks Portuguese (the app itself only has
++ * English, Russian and Ukrainian), English otherwise.
++ */
++internal fun gt(pt: String, en: String): String =
++    if (java.util.Locale.getDefault().language == "pt") pt else en
++
++/**
++ * "VRS" for any game: fewer pixel shader runs in the game's own 3D passes (never the HUD, menus or the final image).
++ * Gato15: an INTENSITY slider, 0 = off, 100 = strongest (Gato14's slider ran the other way: 100 was off).
++ */
 +internal object VrsPage {
 +    val builders: Map<String, OverlayBuilder> = mapOf("vrs" to ::vrs)
 +
@@ -405,29 +536,64 @@ index 0000000..64ad518
 +    private fun vrs(h: OverlayHost, item: OverlayItem) {
 +        val root = h.facts.gameRoot
 +        if (root.isEmpty()) return
-+        h.groupHeader(tr("Textures and sharpness", "Текстуры и резкость", "Текстури та різкість"),
-+            tr("How sharp the 3D picture is shaded. The HUD and menus are never touched.",
-+                "Насколько резко затеняется 3D-картинка. Интерфейс не трогается.",
-+                "Наскільки різко затінюється 3D-картинка. Інтерфейс не чіпається."))
-+        val cur = HeavyEffects.readVrsSharpness(root).let { if (it < 0) 100 else it }
-+        lateinit var slider: OverlayRow
-+        slider = h.sliderRow(tr("VRS sharpness", "Резкость VRS", "Різкість VRS"),
-+            tr("Higher = sharper and slower, lower = blurrier and faster. 100 is off (full sharpness). " +
-+                "Start at 75 and lower it only while the picture still looks good; below 40 it gets visibly soft " +
-+                "at 960x540. Applies within 2 s, no restart.",
-+                "Выше = резче и медленнее, ниже = мягче и быстрее. 100 = выкл. Начните с 75.",
-+                "Вище = різкіше і повільніше, нижче = м'якше і швидше. 100 = вимк. Почніть з 75."),
-+            0, 100, cur, 5, { "$it % (${HeavyEffects.vrsRateLabel(it)})" }, {}) { v ->
-+            if (!HeavyEffects.writeVrsSharpness(root, v)) {
-+                slider.sub(tr("Could not write ${HeavyEffects.RULES_FILE} in the game folder.",
-+                    "Не удалось записать ${HeavyEffects.RULES_FILE} в папку игры.",
-+                    "Не вдалося записати ${HeavyEffects.RULES_FILE} у теку гри."), Ui.DANGER)
++        // RE Village shows the slider inside its own "Sharpness" group.
++        if (Re8Tuning.isRe8(h.facts.gameName, root)) return
++        h.groupHeader(gt("Nitidez", "Sharpness"),
++            gt("Menu e HUD nunca são tocados.", "Menus and HUD are never touched."))
++        slider(h, root)
++    }
++
++    fun slider(h: OverlayHost, root: String) {
++        val cur = HeavyEffects.readVrsIntensity(root)
++        lateinit var row: OverlayRow
++        row = h.sliderRow(gt("VRS (intensidade)", "VRS (intensity)"),
++            gt("0 = desligado (imagem cheia). Subindo, o 3D é sombreado em blocos: mais FPS, imagem mais suave. " +
++                "O chip só tem 2 degraus: 1-49 = leve (2x1, metade do trabalho), 50-100 = forte (2x2, um quarto). " +
++                "Vale em até 2 s.",
++                "0 = off. Higher shades the 3D in blocks: more FPS, softer picture. The chip has 2 steps: " +
++                    "1-49 = light (2x1), 50-100 = strong (2x2). Applies within 2 s."),
++            0, 100, cur, 5, { "$it  (${HeavyEffects.vrsRateLabel(it)})" }, {}) { v ->
++            if (!HeavyEffects.writeVrsIntensity(root, v)) {
++                row.sub(gt("Não deu para gravar ${HeavyEffects.RULES_FILE} na pasta do jogo.",
++                    "Could not write ${HeavyEffects.RULES_FILE} in the game folder."), Ui.DANGER)
 +            }
 +        }.first
 +    }
 +}
+diff --git a/android-app/src/main/kotlin/com/K1rAQu/Machlator/LaunchSplash.kt b/android-app/src/main/kotlin/com/K1rAQu/Machlator/LaunchSplash.kt
+index a4f9739..182362c 100644
+--- a/android-app/src/main/kotlin/com/K1rAQu/Machlator/LaunchSplash.kt
++++ b/android-app/src/main/kotlin/com/K1rAQu/Machlator/LaunchSplash.kt
+@@ -176,6 +176,7 @@ class LaunchSplashView(ctx: Context, landscape: Boolean) : FrameLayout(ctx) {
+                 setPadding(dp(20), 0, 0, 0)
+                 addView(titleView)
+                 addView(subtitleView)
++                addView(GatoCredit.splashLine(ctx, landscape))
+                 addView(
+                     AccentPulseBar(ctx),
+                     LinearLayout.LayoutParams(dp(116), dp(3)).apply { topMargin = dp(16) },
+@@ -207,6 +208,7 @@ class LaunchSplashView(ctx: Context, landscape: Boolean) : FrameLayout(ctx) {
+                 setPadding(dp(24), dp(6), dp(24), 0)
+                 addView(titleView)
+                 addView(subtitleView)
++                addView(GatoCredit.splashLine(ctx, landscape))
+             }
+             val centerCol = LinearLayout(ctx).apply {
+                 orientation = LinearLayout.VERTICAL
+diff --git a/android-app/src/main/kotlin/com/K1rAQu/Machlator/LibraryActivity.kt b/android-app/src/main/kotlin/com/K1rAQu/Machlator/LibraryActivity.kt
+index 5eda675..952340d 100644
+--- a/android-app/src/main/kotlin/com/K1rAQu/Machlator/LibraryActivity.kt
++++ b/android-app/src/main/kotlin/com/K1rAQu/Machlator/LibraryActivity.kt
+@@ -1886,6 +1886,7 @@ class LibraryActivity : Activity() {
+         val about = ui.panel()
+         about.addView(ui.header("", tr("About", "О приложении", "Про застосунок")))
+         about.addView(ui.stat("Machlator", runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?", Ui.TEXT))
++        GatoCredit.aboutCard(this, ui, about)
+         about.addView(ui.stat(tr("Phone", "Телефон", "Телефон"), "${Build.MANUFACTURER} ${Build.MODEL}", Ui.TEXT))
+         about.addView(ui.stat(tr("Processor", "Процессор", "Процесор"), SocNames.brand(), Ui.TEXT))
+         about.addView(ui.stat("Android", Build.VERSION.RELEASE ?: "?", Ui.TEXT))
 diff --git a/android-app/src/main/kotlin/com/K1rAQu/Machlator/OverlayModel.kt b/android-app/src/main/kotlin/com/K1rAQu/Machlator/OverlayModel.kt
-index a2767f9..2b960ec 100644
+index a2767f9..b74d510 100644
 --- a/android-app/src/main/kotlin/com/K1rAQu/Machlator/OverlayModel.kt
 +++ b/android-app/src/main/kotlin/com/K1rAQu/Machlator/OverlayModel.kt
 @@ -43,6 +43,8 @@ class OverlayFacts(
@@ -439,22 +605,27 @@ index a2767f9..2b960ec 100644
      /** The launcher's debug mode is on for this run: Debug-only tools (frame probe, FSR 4) are offered. */
      val debugMode: Boolean = false,
      /** The launcher searched the game's files for MetalFX (MetalFxProbe); false = not yet. */
-@@ -127,6 +129,13 @@ object OverlayModel {
+@@ -91,6 +93,7 @@ object OverlayModel {
+      */
+     val ITEMS: List<OverlayItem> = listOf(
+         // The game: the HUD over it and how this panel behaves.
++        OverlayItem("gato_credit", G),
+         OverlayItem("hud_mode", G),
+         OverlayItem("hud_place", G),
+         OverlayItem("panel", G),
+@@ -127,6 +130,10 @@ object OverlayModel {
          OverlayItem("own_gamepad", X, shown = { GameProfiles.hasOwnGamepadSwitch(it.profileId) }),
          OverlayItem("gfx_groups", X, shown = { GameProfiles.hasGraphicsGroups(it.profileId) }),
          OverlayItem("population", X, shown = { GameProfiles.hasPopulation(it.profileId) }),
 +        // Gato626 build: Resident Evil Village (no engine profile): effect rates and GPU waits, machlator_dispatch_skip.txt.
-+        OverlayItem("re8_tuning", X, shown = { Re8Tuning.isRe8(it.gameName, it.gameRoot) }),
 +        // Gato626 build: Control: effect rates, machlator_dispatch_skip.txt.
-+        OverlayItem("control_tuning", X, shown = { ControlTuning.isControl(it.gameName, it.gameRoot) }),
 +        // Gato626 build: any game: its heaviest compute effects, measured (machlator_heavy_effects.txt).
-+        OverlayItem("vrs", X, shown = { it.gameRoot.isNotEmpty() }),
-+        OverlayItem("heavy_effects", X, shown = { it.gameRoot.isNotEmpty() }),
++        // Gato15: any Unreal game: texture pool / sharp textures (machlator_ue_cvars.txt, next start).
          // Service things.
          OverlayItem("hud_pipelines", D),
          OverlayItem("wait_for_shaders", D, shown = { it.debugMode }),
 diff --git a/android-app/src/main/kotlin/com/K1rAQu/Machlator/OverlayPages.kt b/android-app/src/main/kotlin/com/K1rAQu/Machlator/OverlayPages.kt
-index 6da2aad..016ce8f 100644
+index 6da2aad..1f89104 100644
 --- a/android-app/src/main/kotlin/com/K1rAQu/Machlator/OverlayPages.kt
 +++ b/android-app/src/main/kotlin/com/K1rAQu/Machlator/OverlayPages.kt
 @@ -18,7 +18,8 @@ typealias OverlayBuilder = (OverlayHost, OverlayItem) -> Unit
@@ -463,7 +634,7 @@ index 6da2aad..016ce8f 100644
          GamePage.builders + PicturePage.builders + PerformancePage.builders + ControlsPage.builders +
 -            GameGraphicsPage.builders + DebugPage.builders
 +            GameGraphicsPage.builders + DebugPage.builders + Re8TuningPage.builders + ControlTuningPage.builders +
-+            HeavyEffectsPage.builders + VrsPage.builders
++            HeavyEffectsPage.builders + VrsPage.builders + UnrealTexturesPage.builders + GatoCredit.builders
  
      /** Fills [into] with the block of [section] from the settings as they are now; [widthPx]: the page's width. */
      fun build(h: OverlayHost, section: OverlaySection, into: LinearLayout, widthPx: Int) {
@@ -498,10 +669,10 @@ index 7bb9c97..16e7b9c 100644
          value.text = options.getOrNull(current) ?: ""
 diff --git a/android-app/src/main/kotlin/com/K1rAQu/Machlator/Re8Tuning.kt b/android-app/src/main/kotlin/com/K1rAQu/Machlator/Re8Tuning.kt
 new file mode 100644
-index 0000000..5e84d34
+index 0000000..386e7a8
 --- /dev/null
 +++ b/android-app/src/main/kotlin/com/K1rAQu/Machlator/Re8Tuning.kt
-@@ -0,0 +1,208 @@
+@@ -0,0 +1,253 @@
 +package com.K1rAQu.Machlator
 +
 +import java.io.File
@@ -524,81 +695,94 @@ index 0000000..5e84d34
 +object Re8Tuning {
 +    const val FILE_NAME = "machlator_dispatch_skip.txt"
 +
-+    class Effect(val name: String, val groupEn: String, val groupRu: String,
-+                 val titleEn: String, val titleRu: String, val hintEn: String, val hintRu: String,
-+                 val rates: List<Int>, val default: Int)
++    /** Gato15: [group] is one of the GROUP_* keys; texts in Portuguese and English ([gt]). */
++    class Effect(val name: String, val group: String, val titlePt: String, val titleEn: String,
++                 val hintPt: String, val hintEn: String, val rates: List<Int>, val default: Int)
 +
-+    // Gato14: grouped for the panel (sky / lighting / particles / sharpness / culling), each option
-+    // saying what it does, the gain and the visual risk. Defaults unchanged from gato13.
++    const val G_LIGHT = "light"
++    const val G_PARTICLES = "particles"
++    const val G_DISTANCE = "distance"
++    const val G_SHARP = "sharp"
++
++    // Gato15: four groups, in the order they are drawn. Each hint says what it is, what it saves and what may go
++    // wrong. Defaults are those of the smooth Galaxy A55 setup (gato6..gato14).
 +    val effects: List<Effect> = listOf(
-+        Effect("InjectShadedVolumeDataCS", "Sky and fog", "Небо и туман", "Fog and sky", "Туман и небо",
-+            "Sun rays through the fog and the sky, about 5 ms a frame: the single heaviest effect. " +
-+                "Keep Full: at Half the sky flickers (tested). Only lower it to see the cost yourself.",
-+            "Лучи солнца в тумане и небо, около 5 мс. Оставьте «Полный»: на «Половине» небо мерцает.",
++        Effect("InjectShadedVolumeDataCS", G_LIGHT, "Neblina e céu", "Fog and sky",
++            "O efeito mais pesado (~5 ms). Deixe em Cheio: em Metade o céu pisca (testado).",
++            "The heaviest effect (~5 ms). Keep Full: at Half the sky flickers (tested).",
 +            listOf(1, 2), 1),
-+        Effect("IndirectIlluminationCS", "Lighting", "Освещение", "Indirect lighting", "Непрямое освещение",
-+            "Bounced light on walls and ground, about 2 ms. Half saves about 1 ms; textures around " +
-+                "the player may flicker a little. A quarter saves more and flickers more.",
-+            "Отражённый свет, около 2 мс. Половина экономит ~1 мс, текстуры рядом могут мерцать.",
++        Effect("IndirectIlluminationCS", G_LIGHT, "Luz indireta", "Indirect lighting",
++            "Luz rebatida em paredes e chão (~2 ms). Metade ganha ~1 ms; texturas perto podem tremer um pouco.",
++            "Bounced light (~2 ms). Half saves ~1 ms; nearby textures may flicker a little.",
 +            listOf(1, 2, 4), 1),
-+        Effect("CalculateGpuRibbonLighting", "Lighting", "Освещение", "Particle lighting", "Освещение частиц",
-+            "Light on snow, smoke and sparks, about 7 ms at Full. A quarter is the smooth Galaxy A55 " +
-+                "setting and looks the same; Full is the first thing to check if FPS drops.",
-+            "Свет на снеге, дыме и искрах, около 7 мс в полном режиме. Четверть выглядит так же.",
++        Effect("CalculateGpuRibbonLighting", G_LIGHT, "Luz das partículas", "Particle lighting",
++            "Luz na neve, fumaça e faíscas (~7 ms em Cheio). Um quarto: mesma aparência.",
++            "Light on snow, smoke and sparks (~7 ms at Full). A quarter looks the same.",
 +            listOf(1, 2, 4), 4),
-+        Effect("EmitCS", "Particles", "Частицы", "New particles", "Новые частицы",
-+            "Creates new snow, smoke and blood particles. Half: fewer particles alive, and every " +
-+                "particle pass gets lighter. Nothing is removed, there is just less of it.",
-+            "Создание снега, дыма и крови. Половина: частиц меньше, все проходы легче.",
++        Effect("EmitCS", G_PARTICLES, "Partículas novas", "New particles",
++            "Cria neve, fumaça e sangue. Metade: um pouco menos partículas, todo o resto fica mais leve.",
++            "Creates snow, smoke and blood. Half: a few less particles, the rest gets lighter.",
 +            listOf(1, 2), 2),
-+        Effect("UpdateCS", "Particles", "Частицы", "Particle update", "Обновление частиц",
-+            "Moves and ages the particles each frame. A quarter was part of the smooth Galaxy A55 " +
-+                "setup; at Full it is one of the heaviest particle costs.",
-+            "Движение частиц. Четверть входила в плавную настройку Galaxy A55.",
++        Effect("UpdateCS", G_PARTICLES, "Atualizar partículas", "Particle update",
++            "Move as partículas. Um quarto: mesma aparência, bem mais leve.",
++            "Moves the particles. A quarter: same look, much lighter.",
 +            listOf(1, 2, 4), 4),
-+        Effect("IntegrateCS", "Particles", "Частицы", "Particle integration", "Интеграция частиц",
-+            "Particle movement physics (falling snow, drifting smoke). A quarter: same look, less work.",
-+            "Физика движения частиц. Четверть: вид тот же, работы меньше.",
++        Effect("IntegrateCS", G_PARTICLES, "Física das partículas", "Particle physics",
++            "Queda da neve, fumaça subindo. Um quarto: mesma aparência.",
++            "Falling snow, drifting smoke. A quarter: same look.",
 +            listOf(1, 2, 4), 4),
-+        Effect("PostUpdateRibbonLengthCS", "Particles", "Частицы", "Ribbon length", "Длина лент",
-+            "Length of particle ribbons (smoke and blood trails). A quarter: same look. " +
-+                "Blood and weapon smoke stay on at every rate.",
-+            "Длина лент частиц (дым, кровь). Четверть: вид тот же.",
++        Effect("PostUpdateRibbonLengthCS", G_PARTICLES, "Rastros (fumaça e sangue)", "Ribbon trails",
++            "Comprimento dos rastros. Um quarto: mesma aparência; sangue e fumaça continuam.",
++            "Trail length. A quarter: same look; blood and smoke stay.",
 +            listOf(1, 2, 4), 4),
-+        Effect("CAS_CS", "Textures and sharpness", "Текстуры и резкость", "Sharpening (CAS)", "Резкость (CAS)",
-+            "Extra image sharpening every frame. Off: a touch softer, saves GPU. " +
-+                "Try Off first when FPS drops; turn it back on if the picture looks washed out.",
-+            "Дополнительная резкость каждый кадр. Выкл: чуть мягче, экономит GPU.",
++        Effect("CS_MiniClusterFrustumTest", G_DISTANCE, "Teste do que aparece na tela", "Culling test",
++            "Decide o que é desenhado. Um quarto: grande ganho, mesma imagem. Um oitavo: ganha mais em vista " +
++                "aberta, mas objetos podem aparecer atrasados ao girar a câmera.",
++            "Decides what is drawn. A quarter: big saving, same look. An eighth: more in wide views, but objects " +
++                "may pop in late when turning.",
++            listOf(1, 2, 4, 8), 4),
++        Effect("CS_MiniClusterCompaction", G_DISTANCE, "Organizar o que aparece", "Culling compaction",
++            "Use sempre igual ao item de cima.", "Keep it at the same rate as the one above.",
++            listOf(1, 2, 4, 8), 4),
++        Effect("CAS_CS", G_SHARP, "Nitidez extra (CAS)", "Extra sharpening (CAS)",
++            "Afia a imagem todo frame. Desligado: um pouco mais suave, poupa GPU.",
++            "Sharpens every frame. Off: a touch softer, saves GPU.",
 +            listOf(1, 0), 1),
-+        Effect("CS_MiniClusterFrustumTest", "Rendering and culling", "Рендер и отсечение",
-+            "Culling test", "Проверка отсечения",
-+            "Tests which pieces of the scene are on screen: this is the render-distance work. " +
-+                "A quarter is a big saving with the same look. An eighth saves more in wide views " +
-+                "but objects may pop in late when you turn the camera; go back to A quarter if they do.",
-+            "Проверка, что видно на экране. Четверть: большая экономия, вид тот же.",
-+            listOf(1, 2, 4, 8), 4),
-+        Effect("CS_MiniClusterCompaction", "Rendering and culling", "Рендер и отсечение",
-+            "Culling compaction", "Уплотнение отсечения",
-+            "Organizes the culling result for drawing. Keep it at the same rate as Culling test.",
-+            "Организация результата отсечения. Держите ту же частоту, что и проверку.",
-+            listOf(1, 2, 4, 8), 4),
 +    )
++
++    fun groupTitle(g: String): Pair<String, String> = when (g) {
++        G_LIGHT -> gt("Luz e neblina", "Light and fog") to
++            gt("Os efeitos mais caros por frame.", "The most expensive effects per frame.")
++        G_PARTICLES -> gt("Partículas", "Particles") to
++            gt("Neve, fumaça, sangue. Nada é removido, só roda menos vezes.",
++                "Snow, smoke, blood. Nothing is removed, it just runs less often.")
++        G_DISTANCE -> gt("Distância e culling", "Distance and culling") to
++            gt("Pesa nas vistas abertas (muitos objetos).", "Weighs in wide views (many objects).")
++        else -> gt("Nitidez", "Sharpness") to
++            gt("Afiação e VRS. Menu e HUD nunca são tocados.", "Sharpening and VRS. Menus and HUD are never touched.")
++    }
 +
 +    /** The functions whose back-to-back dispatches run without a barrier when "GPU waits" is on. */
 +    val noBarrier: List<String> = listOf("UpdateCS", "EmitCS", "CalculateGpuRibbonLighting", "CS_MiniClusterFrustumTest",
-+        "CS_MiniClusterCompaction", "CS_InstancingCompaction", "CS_DrawIndirectArgumentFill",
-+        // Gato13: cloth physics, skinning and blood waits measured in the 2026-12-18/19 logs.
-+        // BlurCS and CS_Deform stay out: removing their waits made white textures flicker.
-+        "CS_SolveCollisionEdge", "CS_SolveCollisionShape", "CS_MergeMovement", "CS_SolveRange",
-+        "CS_SolveConstraint", "CS_UpdatePosition", "CSCalculateNormal", "CS_SkinningMeshTransform",
-+        "CS_BloodshedSim", "CS_BloodshedSim2", "CS_MiniClusterBoundingBox")
++        "CS_MiniClusterCompaction", "CS_InstancingCompaction", "CS_DrawIndirectArgumentFill")
++    // Gato16: the cloth solver (CS_SolveCollisionEdge/Shape, CS_MergeMovement, CS_SolveRange, CS_SolveConstraint,
++    // CS_UpdatePosition) and the blood simulation (CS_BloodshedSim*) run as STEPS: each dispatch reads what the one
++    // before wrote. gato13 dropped the waits between them (log 2026-12-19 00:58: ~2 300-4 600 a 10 s each); that lets
++    // a step read half-finished data (cloth and blood that jitter or tear) for a saving under 1 ms. Taken out again.
++    private val droppedNoBarrier = setOf("CS_SolveCollisionEdge", "CS_SolveCollisionShape", "CS_MergeMovement",
++        "CS_SolveRange", "CS_SolveConstraint", "CS_UpdatePosition", "CSCalculateNormal", "CS_BloodshedSim",
++        "CS_BloodshedSim2",
++        // Gato17: with these two the user saw white flashes when turning the camera (2026-12-19 14:42 log); with
++        // the gato11 rules (without them) none. Out again.
++        "CS_SkinningMeshTransform", "CS_MiniClusterBoundingBox")
++    private val plainRule = Regex("^\\s*(\\S+)\\s+1\\s*$")
 +
 +    fun rateLabel(r: Int): String = when (r) {
-+        1 -> tr("Full", "Полный", "Повний")
-+        2 -> tr("Half", "Половина", "Половина")
-+        4 -> tr("A quarter", "Четверть", "Чверть")
-+        8 -> tr("An eighth", "Восьмая", "Восьма")
-+        0 -> tr("Off", "Выкл", "Вимк")
++        1 -> gt("Cheio", "Full")
++        2 -> gt("Metade", "Half")
++        4 -> gt("Um quarto", "A quarter")
++        8 -> gt("Um oitavo", "An eighth")
++        0 -> gt("Desligado", "Off")
 +        else -> "1/$r"
 +    }
 +
@@ -606,6 +790,18 @@ index 0000000..5e84d34
 +    fun isRe8(gameName: String, gameRoot: String): Boolean =
 +        gameName.contains("Resident Evil Village", ignoreCase = true) ||
 +            (gameRoot.isNotEmpty() && File(gameRoot, "Resident Evil Village.app").isDirectory)
++
++    /** Gato16: the file still has lines the cleanup drops (see [read]); the page then writes it once. */
++    fun needsCleanup(gameRoot: String): Boolean {
++        val f = File(gameRoot, FILE_NAME)
++        if (!f.isFile) return false
++        return runCatching { f.readLines() }.getOrDefault(emptyList()).any { raw ->
++            val parts = raw.substringBefore('#').trim().split(Regex("\\s+"))
++            (parts.size == 2 && parts[0] == "nobarrier" && parts[1] in droppedNoBarrier) ||
++                (plainRule.matches(raw) && parts[0] !in setOf("re8timefix", "re8maxdelta", "vrs", "vrsq", "vrsi") &&
++                    effects.none { it.name == parts[0] })
++        }
++    }
 +
 +    class State(val rates: MutableMap<String, Int>, var noBarrierOn: Boolean, val other: MutableList<String>)
 +
@@ -624,6 +820,11 @@ index 0000000..5e84d34
 +                    parts.size == 2 && effects.any { it.name == parts[0] } && parts[1].toIntOrNull() != null ->
 +                        rates[parts[0]] = parts[1].toInt()
 +                    raw.isBlank() || raw.trimStart().startsWith("#") -> {}
++                    // Gato16: lines the cleanup drops: the risky waits above, and "<effect> 1" lines of effects
++                    // this page does not manage (every frame = what happens with no line at all).
++                    parts.size == 2 && parts[0] == "nobarrier" && parts[1] in droppedNoBarrier -> {}
++                    plainRule.matches(raw) && raw.trim().split(Regex("\\s+"))[0] !in
++                        setOf("re8timefix", "re8maxdelta", "vrs", "vrsq", "vrsi") -> {}
 +                    raw.trim() in other -> {}
 +                    else -> other += raw
 +                }
@@ -651,65 +852,235 @@ index 0000000..5e84d34
 +    }
 +}
 +
-+/** The rows of the RE Village block (page "Game graphics"). */
++/** The rows of the RE Village block (page "Game graphics"), Gato15 layout. */
 +internal object Re8TuningPage {
 +    val builders: Map<String, OverlayBuilder> = mapOf("re8_tuning" to ::tuning)
 +
 +    @Suppress("UNUSED_PARAMETER")
 +    private fun tuning(h: OverlayHost, item: OverlayItem) {
 +        val root = h.facts.gameRoot
++        val clean = Re8Tuning.needsCleanup(root)
 +        val st = Re8Tuning.read(root)
 +        fun save(row: OverlayRow?) {
 +            if (!Re8Tuning.write(root, st)) {
-+                row?.sub(tr("Could not write ${Re8Tuning.FILE_NAME} in the game folder.",
-+                    "Не удалось записать ${Re8Tuning.FILE_NAME} в папку игры.",
-+                    "Не вдалося записати ${Re8Tuning.FILE_NAME} у теку гри."), Ui.DANGER)
++                row?.sub(gt("Não deu para gravar ${Re8Tuning.FILE_NAME} na pasta do jogo.",
++                    "Could not write ${Re8Tuning.FILE_NAME} in the game folder."), Ui.DANGER)
 +            }
 +        }
-+        var lastGroup = ""
-+        for (e in Re8Tuning.effects) {
-+            if (e.groupEn != lastGroup) {
-+                lastGroup = e.groupEn
-+                h.groupHeader(tr(e.groupEn, e.groupRu, e.groupEn))
++        h.groupHeader("Resident Evil Village",
++            gt("Cada opção vale em até 2 s, sem reiniciar. Cheio = todo frame, Metade = 1 em 2, Um quarto = 1 em 4.",
++                "Each option applies within 2 s. Full = every frame, Half = 1 in 2, A quarter = 1 in 4."))
++        for (g in listOf(Re8Tuning.G_LIGHT, Re8Tuning.G_PARTICLES, Re8Tuning.G_DISTANCE, Re8Tuning.G_SHARP)) {
++            val (title, sub) = Re8Tuning.groupTitle(g)
++            h.groupHeader(title, sub)
++            for (e in Re8Tuning.effects.filter { it.group == g }) {
++                val cur = st.rates[e.name] ?: e.default
++                val idx = e.rates.indexOf(cur).let { if (it < 0) e.rates.indexOf(e.default) else it }
++                val def = if (cur != e.default) gt("  (padrão: ${Re8Tuning.rateLabel(e.default)})",
++                    "  (default: ${Re8Tuning.rateLabel(e.default)})") else ""
++                lateinit var row: OverlayRow
++                row = h.selectRow(gt(e.titlePt, e.titleEn), gt(e.hintPt, e.hintEn) + def,
++                    e.rates.map { Re8Tuning.rateLabel(it) }, idx) { i ->
++                    st.rates[e.name] = e.rates[i]
++                    save(row)
++                }.row
 +            }
-+            val cur = st.rates[e.name] ?: e.default
-+            val idx = e.rates.indexOf(cur).let { if (it < 0) e.rates.indexOf(e.default) else it }
-+            lateinit var row: OverlayRow
-+            row = h.selectRow(tr(e.titleEn, e.titleRu, e.titleEn), tr(e.hintEn, e.hintRu, e.hintEn),
-+                e.rates.map { Re8Tuning.rateLabel(it) }, idx) { i ->
-+                st.rates[e.name] = e.rates[i]
-+                save(row)
-+            }.row
++            // The VRS slider belongs to "Sharpness" (Gato15: it had its own header further down, out of place).
++            if (g == Re8Tuning.G_SHARP) VrsPage.slider(h, root)
 +        }
-+        h.groupHeader(tr("GPU waits", "Ожидания GPU", "Очікування GPU"),
-+            tr("These never remove an effect: blood, smoke and cloth still run, the GPU just stops " +
-+                "waiting between repeated passes.",
-+                "Эффекты не убираются: кровь и дым остаются, GPU просто не ждёт между проходами.",
-+                "Ефекти не прибираються: кров і дим лишаються, GPU просто не чекає між проходами."))
++        h.groupHeader(gt("Velocidade do jogo", "Game speed"),
++            gt("Abaixo de 30 FPS o jogo limita o tempo de cada frame a 1/30 s: câmera, NPCs e animações ficam lentos.",
++                "Below 30 fps the game caps each frame at 1/30 s: camera, NPCs and animations slow down."))
++        val md = st.other.firstOrNull { it.trim().startsWith("re8maxdelta ") }
++        lateinit var mdRow: OverlayRow
++        mdRow = h.switchRow(gt("Velocidade normal abaixo de 30 FPS", "Normal speed below 30 fps"),
++            gt("Deixa o jogo usar o tempo real do frame até 15 FPS (re8maxdelta 4). Nas quedas o jogo pula um " +
++                "pouco em vez de ficar em câmera lenta. Vale em até 2 s.",
++                "Lets the game use the real frame time down to 15 fps (re8maxdelta 4). Applies within 2 s."),
++            md != null && md.trim() != "re8maxdelta 0") { on ->
++            st.other.removeAll { it.trim().startsWith("re8maxdelta ") }
++            if (on) st.other += "re8maxdelta 4"
++            save(mdRow)
++        }.first
++        h.groupHeader(gt("Esperas da GPU", "GPU waits"),
++            gt("Não desliga efeito nenhum: sangue, fumaça e pano continuam.",
++                "Never removes an effect: blood, smoke and cloth still run."))
 +        lateinit var nbRow: OverlayRow
-+        nbRow = h.switchRow(tr("Fewer GPU waits", "Меньше ожиданий GPU", "Менше очікувань GPU"),
-+            tr("Repeated culling and particle passes run together instead of one after another. Nothing visible " +
-+                "changes; turn it off if objects vanish or particles glitch.",
-+                "Повторяющиеся проходы отсечения и частиц идут вместе, а не по очереди. Внешне ничего не меняется; " +
-+                    "выключите, если пропадают объекты или глючат частицы.",
-+                "Repeated culling and particle passes run together instead of one after another."),
++        nbRow = h.switchRow(gt("Menos esperas da GPU", "Fewer GPU waits"),
++            gt("Passes repetidos de culling, partículas, pano e sangue rodam juntos em vez de um depois do outro. " +
++                "Desligue se objetos sumirem ou partículas bugarem.",
++                "Repeated culling, particle, cloth and blood passes run together. Turn it off if objects vanish."),
 +            st.noBarrierOn) { on ->
 +            st.noBarrierOn = on
 +            save(nbRow)
 +        }.first
-+        restoreRow(h, tr("Back to the settings this build starts with (also puts the heavy effects of the list " +
-+            "back to Full and turns VRS off). Use it when something flickers or the FPS got worse.",
-+            "Вернуть исходные настройки сборки (и тяжёлые эффекты списка снова «Полный»).",
-+            "Повернути початкові налаштування збірки (і важкі ефекти списку знову «Повний»).")) {
++        restoreRow(h, gt("Volta tudo para o padrão desta build (VRS desligado). Use se algo piscar ou o FPS piorar.",
++            "Back to this build's defaults (VRS off). Use it when something flickers or FPS got worse.")) {
 +            for (e in Re8Tuning.effects) st.rates[e.name] = e.default
 +            st.noBarrierOn = true
 +            st.other.removeAll { HeavyEffects.isVrsLine(it) }
 +            Re8Tuning.write(root, st)
 +        }
-+        // A first open writes the defaults, so the runtime has the rules from the start.
-+        if (!java.io.File(root, Re8Tuning.FILE_NAME).isFile) save(null)
++        // A first open writes the defaults, so the runtime has the rules from the start; Gato16: an old file with
++        // the risky cloth/blood waits or do-nothing lines is written again without them (all else kept).
++        if (clean || !java.io.File(root, Re8Tuning.FILE_NAME).isFile) save(null)
 +    }
 +}
+diff --git a/android-app/src/main/kotlin/com/K1rAQu/Machlator/UnrealTextures.kt b/android-app/src/main/kotlin/com/K1rAQu/Machlator/UnrealTextures.kt
+new file mode 100644
+index 0000000..bece53c
+--- /dev/null
++++ b/android-app/src/main/kotlin/com/K1rAQu/Machlator/UnrealTextures.kt
+@@ -0,0 +1,114 @@
++package com.K1rAQu.Machlator
++
++import java.io.File
++
++/**
++ * Gato15: "Unreal Engine textures" for any Unreal game (a .app with Contents/UE in the game folder).
++ *
++ * Lies of P on the Galaxy A55 (2026-12-18): textures stayed blurry ("massinha") and some never sharpened. Its saved
++ * settings had TextureQuality=1 and AnisotropyQuality=0, so Unreal's scalability gave it a small texture pool, a mip
++ * bias and no anisotropic filtering. These rows write console variables to <log dir>/machlator_ue_cvars.txt, which
++ * the runtime puts under [SystemSettings] of the game's saved Engine.ini at every start (unreal_module.cpp,
++ * apply_user_cvars; Gato15 made it find Unreal 4's Saved/Config/MacNoEditor too). [SystemSettings] outranks the
++ * scalability groups, so this wins over the in-game texture setting. Applies on the NEXT start of the game.
++ * Lines of the file these rows do not manage are kept.
++ */
++object UnrealTextures {
++    const val FILE_NAME = "machlator_ue_cvars.txt"
++    val pools = listOf(0, 800, 1200, 1600)
++    private val owned = listOf("r.Streaming.PoolSize", "r.Streaming.LimitPoolSizeToVRAM", "r.Streaming.MipBias",
++        "r.MaxAnisotropy")
++
++    fun isUnreal(gameRoot: String): Boolean = gameRoot.isNotEmpty() && (File(gameRoot).listFiles()?.any {
++        it.name.endsWith(".app") && File(it, "Contents/UE").isDirectory
++    } == true)
++
++    fun file(logPath: String): File? = File(logPath).parentFile?.let { File(it, FILE_NAME) }
++
++    class State(var pool: Int, var sharp: Boolean, val other: MutableList<String>)
++
++    private fun nameOf(line: String): String =
++        line.substringBefore('#').trim().split('=', ' ', '\t').firstOrNull()?.trim() ?: ""
++
++    fun read(f: File?): State {
++        val st = State(0, false, ArrayList())
++        if (f == null || !f.isFile) return st
++        for (raw in runCatching { f.readLines() }.getOrDefault(emptyList())) {
++            val n = nameOf(raw)
++            val v = raw.substringBefore('#').substringAfter(n).trim().trimStart('=', ' ', '\t').trim()
++            when {
++                n.equals("r.Streaming.PoolSize", true) -> st.pool = v.toIntOrNull() ?: 0
++                n.equals("r.Streaming.MipBias", true) -> st.sharp = true
++                owned.any { it.equals(n, true) } -> {}
++                raw.isBlank() -> {}
++                else -> st.other += raw
++            }
++        }
++        return st
++    }
++
++    fun write(f: File?, st: State): Boolean = runCatching {
++        if (f == null) return@runCatching false
++        val sb = StringBuilder()
++        for (o in st.other) sb.append(o).append('\n')
++        if (st.pool > 0) {
++            sb.append("r.Streaming.PoolSize=").append(st.pool).append('\n')
++            sb.append("r.Streaming.LimitPoolSizeToVRAM=0\n")
++        }
++        if (st.sharp) {
++            sb.append("r.Streaming.MipBias=0\n")
++            sb.append("r.MaxAnisotropy=8\n")
++        }
++        f.parentFile?.mkdirs()
++        if (sb.isEmpty()) { f.delete(); return@runCatching true }
++        f.writeText(sb.toString())
++        true
++    }.getOrDefault(false)
++}
++
++internal object UnrealTexturesPage {
++    val builders: Map<String, OverlayBuilder> = mapOf("ue_textures" to ::page)
++
++    @Suppress("UNUSED_PARAMETER")
++    private fun page(h: OverlayHost, item: OverlayItem) {
++        val f = UnrealTextures.file(h.facts.logPath)
++        if (f == null) return
++        val st = UnrealTextures.read(f)
++        fun save(row: OverlayRow) {
++            if (UnrealTextures.write(f, st)) {
++                row.sub(gt("Salvo. Vale na PRÓXIMA vez que o jogo abrir.", "Saved. Applies the NEXT time the game starts."),
++                    Ui.ACCENT)
++            } else {
++                row.sub(gt("Não deu para gravar ${UnrealTextures.FILE_NAME} na pasta de logs.",
++                    "Could not write ${UnrealTextures.FILE_NAME} in the log folder."), Ui.DANGER)
++            }
++        }
++        h.groupHeader(gt("Texturas (Unreal Engine)", "Textures (Unreal Engine)"),
++            gt("Para textura borrada / de massinha. Passa por cima da qualidade de textura do jogo. " +
++                "Vale no próximo início do jogo.",
++                "For blurry textures. Overrides the game's texture quality. Applies on the next start."))
++        lateinit var sharpRow: OverlayRow
++        sharpRow = h.switchRow(gt("Texturas nítidas", "Sharp textures"),
++            gt("Tira o desfoque de distância das texturas (mip bias 0) e liga filtro anisotrópico 8x " +
++                "(chão e paredes em ângulo). Custa pouco FPS.",
++                "Removes the texture mip bias and turns on 8x anisotropic filtering. Small FPS cost."),
++            st.sharp) { on ->
++            st.sharp = on
++            save(sharpRow)
++        }.first
++        val labels = UnrealTextures.pools.map {
++            if (it == 0) gt("Do jogo", "Game's own") else "$it MB"
++        }
++        val idx = UnrealTextures.pools.indexOf(st.pool).let { if (it < 0) 0 else it }
++        lateinit var poolRow: OverlayRow
++        poolRow = h.selectRow(gt("Memória de texturas", "Texture memory"),
++            gt("Quando falta, o Unreal deixa texturas em baixa (umas carregam, outras não). 1200 MB é o recomendado " +
++                "no A55; 1600 MB só se não fechar sozinho por falta de RAM.",
++                "When short, Unreal leaves textures blurry. 1200 MB is recommended on the A55; 1600 MB only if the " +
++                    "game does not get killed for RAM."),
++            labels, idx) { i ->
++            st.pool = UnrealTextures.pools[i]
++            save(poolRow)
++        }.row
++    }
++}
+diff --git a/runtime/engines/unreal/unreal_module.cpp b/runtime/engines/unreal/unreal_module.cpp
+index be0087a..1519c37 100644
+--- a/runtime/engines/unreal/unreal_module.cpp
++++ b/runtime/engines/unreal/unreal_module.cpp
+@@ -307,11 +307,17 @@ void apply_user_cvars() {
+     std::vector<std::string> dirs;
+     std::function<void(const std::string&, int)> walk = [&](const std::string& at, int depth) {
+         struct stat st{};
+-        const std::string cfg = at + "/Saved/Config/Mac";
+-        if (depth > 0 && ::stat(cfg.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
+-            dirs.push_back(cfg);
+-            return;
++        // Gato15: Unreal 4 cooked Mac games keep it in Saved/Config/MacNoEditor (Lies of P, 2026-12-18:
++        // Neowiz/LiesofP/Saved/Config/MacNoEditor); only "Mac" was looked at, so the file never reached them.
++        bool found = false;
++        for (const char* plat : {"/Saved/Config/Mac", "/Saved/Config/MacNoEditor", "/Saved/Config/MacClient"}) {
++            const std::string cfg = at + plat;
++            if (depth > 0 && ::stat(cfg.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
++                dirs.push_back(cfg);
++                found = true;
++            }
+         }
++        if (found) return;
+         if (depth >= 3) return;
+         DIR* d = opendir(at.c_str());
+         if (!d) return;
+@@ -355,7 +361,7 @@ void apply_user_cvars() {
+         return;
+     }
+     for (const auto& dir : dirs) {
+-        const std::string p = dir.substr(support.size() + 1, dir.size() - support.size() - 1 - std::strlen("/Saved/Config/Mac"));
++        const std::string p = dir.substr(support.size() + 1);
+         struct stat st{};
+         const std::string ini = dir + "/Engine.ini", list = ini + ".mlr_cvars";
+         std::vector<std::string> ours, lines;
 diff --git a/runtime/frameworks/av_media.cpp b/runtime/frameworks/av_media.cpp
 index 8205dbd..eedebd8 100644
 --- a/runtime/frameworks/av_media.cpp
@@ -1085,7 +1456,7 @@ index 1b26ce9..37225ba 100644
      (void)img;
  #endif
 diff --git a/runtime/game/game_runner.cpp b/runtime/game/game_runner.cpp
-index 77a5689..879b5f4 100644
+index 77a5689..5a995d2 100644
 --- a/runtime/game/game_runner.cpp
 +++ b/runtime/game/game_runner.cpp
 @@ -126,6 +126,13 @@ __asm__(
@@ -1268,7 +1639,21 @@ index 77a5689..879b5f4 100644
  // Called twice (before the PSO warm-up and again where the game starts, with the test timer): the actions found the
  // first time are the ones chained to; the host module table is refreshed each time (the Vulkan driver is loaded in
  // between).
-@@ -1609,6 +1761,21 @@ GamePaths prepare_process(const RunnerConfig& cfg, GameProfile* profile) {
+@@ -1582,8 +1734,12 @@ GamePaths prepare_process(const RunnerConfig& cfg, GameProfile* profile) {
+     ensure_dir(home_dir);
+     ensure_dir(tmp_dir);
+ 
+-    MLR_LOGI(kTag, "=== Machlator " MLR_BUILD_VERSION " launching %s ===",
++    MLR_LOGI(kTag, "=== Machlator " MLR_BUILD_VERSION " (build by Gato626, based on Machlator by K1rAQu) launching %s ===",
+              profile ? profile->display_name() : paths.exe_path.c_str());
++    if (const char* sig = std::getenv("MACHLATOR_GATO_SIG"))
++        MLR_LOGI(kTag, "Gato626 build signature: %s", sig);
++    else
++        MLR_LOGI(kTag, "Gato626 build signature: unknown (launcher did not report it)");
+     if (profile) {
+         MLR_LOGI(kTag, "Game profile: %s (%s)", profile->id(), profile->bundle_id());
+     } else if (cfg.profile_id.empty()) {
+@@ -1609,6 +1765,21 @@ GamePaths prepare_process(const RunnerConfig& cfg, GameProfile* profile) {
          // The bundle's launch script (launcher.sh, Launch.sh), read by the launcher as data: its variables, working
          // folder and arguments. Variables are set in this process (the game's own); DYLD_* ones are logged only: the
          // runtime's loader finds a game's libraries next to its executable and in its bundle by itself.
@@ -1290,7 +1675,7 @@ index 77a5689..879b5f4 100644
          LaunchScriptSettings ls = take_launch_script();
          for (const auto& [k, v] : ls.env) {
              if (k.rfind("DYLD_", 0) == 0) {
-@@ -1732,6 +1899,7 @@ void configure_metal(const RunnerConfig& cfg, const MarkerSettings& m, GameProfi
+@@ -1732,6 +1903,7 @@ void configure_metal(const RunnerConfig& cfg, const MarkerSettings& m, GameProfi
      mdo.dump_all_fallback_air = cfg.shader_debug;
      mdo.swap_fullscreen_debug_vs = cfg.shader_debug;
      mdo.perf_diagnostics = cfg.perf_diagnostics;
@@ -1298,7 +1683,7 @@ index 77a5689..879b5f4 100644
      apply_ab_switches(cfg, mdo);
  
      mdo.gpu_breadcrumbs = cfg.gpu_breadcrumbs;
-@@ -2340,6 +2508,7 @@ loader::LoadedImage* load_game_image(const std::string& exe_path, loader::DyldRu
+@@ -2340,6 +2512,7 @@ loader::LoadedImage* load_game_image(const std::string& exe_path, loader::DyldRu
      apply_cpu_compat_patches(main_img);
      gfx::mvk::patch_image(*main_img);
      profile_image(cfg, *main_img);
@@ -1518,7 +1903,7 @@ index 40a6a50..0e5065c 100644
      // non-transfer consumers (flush_compute_writes_locked records that barrier). xfer_ranges: GPU address ranges they
      // read / wrote since the last barrier in front of a transfer; a further buffer copy whose ranges overlap none of
 diff --git a/runtime/graphics/metal/metal_runtime_core_state.inl b/runtime/graphics/metal/metal_runtime_core_state.inl
-index a8d4ee2..eef8637 100644
+index a8d4ee2..410b361 100644
 --- a/runtime/graphics/metal/metal_runtime_core_state.inl
 +++ b/runtime/graphics/metal/metal_runtime_core_state.inl
 @@ -754,7 +754,9 @@ void register_buffer_range(uint64_t base, uint64_t size, std::string label, cons
@@ -1532,7 +1917,7 @@ index a8d4ee2..eef8637 100644
          static std::atomic<uint32_t> s_warn{0};
          if (s_warn.fetch_add(1, std::memory_order_relaxed) < 5) {
              MLR_LOGE("MLR_MTL", "Buffer '%s' at 0x%llx (+%llu) is above the shader pointer guard limit 0x%llx: "
-@@ -1083,6 +1085,42 @@ struct DynDepthStencilFns {
+@@ -1083,6 +1085,40 @@ struct DynDepthStencilFns {
      bool ok = false;
  };
  DynDepthStencilFns g_dyn_ds;
@@ -1541,8 +1926,9 @@ index a8d4ee2..eef8637 100644
 +// 0 = off (1x1), 1 = 2x1, 2 = 2x2, 3 = the largest rate the driver has up to 4x4 (else 2x2).
 +PFN_vkCmdSetFragmentShadingRateKHR g_pfn_set_fsr = nullptr;
 +std::atomic<int> g_vrs_level{0};
-+// Gato14: "vrsq <0..100>" sharpness slider; -1 = not set (legacy "vrs <level>" rules).
-+std::atomic<int> g_vrs_sharpness{-1};
++// Gato15: "vrsi <0..100>" VRS INTENSITY slider; -1 = not set. 0 = off, higher = stronger (the Gato14 "vrsq"
++// sharpness slider ran the other way round and is read as 100 - vrsq).
++std::atomic<int> g_vrs_intensity{-1};
 +std::atomic<bool> g_vrs_applied_logged{false};
 +VkExtent2D g_vrs_strong{2, 2};
 +VkExtent2D vrs_rate_for_level(int lvl) {
@@ -1553,19 +1939,16 @@ index a8d4ee2..eef8637 100644
 +        default: return {1, 1};
 +    }
 +}
-+// Gato14: sharpness 100 = 1x1 (sharpest, VRS off in effect), 75 = 1x2, 50 = 2x1, 25 = 2x2,
-+// 0 = strongest rate the driver has (2x2 on the Xclipse RADV). Bands, because the hardware
-+// only has these rates; the slider still gives one control from sharp/slow to soft/fast.
-+VkExtent2D vrs_rate_for_sharpness(int q) {
-+    if (q >= 90) return {1, 1};
-+    if (q >= 65) return {1, 2};
-+    if (q >= 40) return {2, 1};
-+    if (q >= 15) return {2, 2};
++// Gato15: 0 = 1x1 (off), 1-49 = 2x1 (half the pixel shader work), 50-100 = the strongest rate the driver has
++// (2x2 on the Xclipse RADV, a quarter of the work). The hardware has only these steps; 1x2 costs the same as 2x1.
++VkExtent2D vrs_rate_for_intensity(int i) {
++    if (i <= 0) return {1, 1};
++    if (i < 50) return {2, 1};
 +    return g_vrs_strong;
 +}
 +VkExtent2D vrs_current_rate() {
-+    const int q = g_vrs_sharpness.load(std::memory_order_relaxed);
-+    if (q >= 0) return vrs_rate_for_sharpness(q);
++    const int i = g_vrs_intensity.load(std::memory_order_relaxed);
++    if (i >= 0) return vrs_rate_for_intensity(i);
 +    return vrs_rate_for_level(g_vrs_level.load(std::memory_order_relaxed));
 +}
 +bool vrs_wanted() {
@@ -1575,7 +1958,7 @@ index a8d4ee2..eef8637 100644
  // false = marker machlator_no_depth_clamp (MetalDebugOptions::depth_clamp): Clamp requests get VK_FALSE, as on a
  // driver without dynamic depth clamp. HotStat kHotDepthClampStates counts raster-state flushes that asked for Clamp.
  std::atomic<bool> g_depth_clamp_allowed{true};
-@@ -1116,6 +1132,32 @@ void init_dynamic_topology() {
+@@ -1116,6 +1152,32 @@ void init_dynamic_topology() {
                        g_dyn_ds.depth_cmp && g_dyn_ds.depth_bounds && g_dyn_ds.stencil_test && g_dyn_ds.stencil_op &&
                        g_dyn_ds.depth_bias_enable;
      }
@@ -1719,7 +2102,7 @@ index 5015b97..13704cd 100644
          cb->upload_image = VK_NULL_HANDLE;
          cb->upload_n = 0;
 diff --git a/runtime/graphics/metal/metal_runtime_rec_draw_dispatch.inl b/runtime/graphics/metal/metal_runtime_rec_draw_dispatch.inl
-index 8af47b6..d9c156f 100644
+index 8af47b6..4db5bd9 100644
 --- a/runtime/graphics/metal/metal_runtime_rec_draw_dispatch.inl
 +++ b/runtime/graphics/metal/metal_runtime_rec_draw_dispatch.inl
 @@ -1214,6 +1214,11 @@ inline void cenc_set_table_word(MlrMTLComputeCommandEncoder* enc, uint32_t& word
@@ -1760,7 +2143,7 @@ index 8af47b6..d9c156f 100644
      if (!cb->xfer_pending) {
          VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
          mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-@@ -1601,7 +1616,206 @@ void split_cmd_buf_after_heavy_compute_locked(MlrMTLCommandBuffer* cb) MLR_REQUI
+@@ -1601,7 +1616,212 @@ void split_cmd_buf_after_heavy_compute_locked(MlrMTLCommandBuffer* cb) MLR_REQUI
  }
  
  // A compute shader whose dispatches a game's profile checks first (set_dispatch_guard); false = this dispatch is skipped.
@@ -1792,7 +2175,7 @@ index 8af47b6..d9c156f 100644
 +void reload_locked(const std::string& p) {
 +    auto rules = std::make_shared<std::vector<Rule>>();
 +    int vrs = 0;  // "vrs <0..3>": fragment shading rate of the game's passes (Gato626 build)
-+    int vrsq = -1;  // "vrsq <0..100>": VRS sharpness slider (Gato14); wins over "vrs" when present
++    int vrsi = -1;  // "vrsi <0..100>": VRS intensity (Gato15, 0 = off); "vrsq" (Gato14) = 100 - intensity
 +    if (FILE* f = std::fopen(p.c_str(), "r")) {
 +        char line[512];
 +        // Gato14: scan the WHOLE file. Stopping at kMaxRules rules meant a full Village file
@@ -1803,10 +2186,16 @@ index 8af47b6..d9c156f 100644
 +            char name2[256] = {};
 +            unsigned every = 1;
 +            unsigned lvl = 0;
-+            if (std::sscanf(line, " vrsq %u", &lvl) == 1) {
-+                vrsq = static_cast<int>(lvl > 100 ? 100 : lvl);
++            if (std::sscanf(line, " vrsi %u", &lvl) == 1) {
++                vrsi = static_cast<int>(lvl > 100 ? 100 : lvl);
 +                continue;
 +            }
++            if (std::sscanf(line, " vrsq %u", &lvl) == 1) {
++                if (vrsi < 0) vrsi = 100 - static_cast<int>(lvl > 100 ? 100 : lvl);
++                continue;
++            }
++            if (std::sscanf(line, " re8timefix %u", &lvl) == 1 || std::sscanf(line, " re8maxdelta %u", &lvl) == 1)
++                continue;  // settings read at launch, not effects
 +            if (std::sscanf(line, " vrs %u", &lvl) == 1) {
 +                vrs = static_cast<int>(lvl > 3 ? 3 : lvl);
 +                continue;
@@ -1823,12 +2212,12 @@ index 8af47b6..d9c156f 100644
 +        std::fclose(f);
 +    }
 +    const bool vrs_changed = g_vrs_level.exchange(vrs, std::memory_order_relaxed) != vrs ||
-+                             g_vrs_sharpness.exchange(vrsq, std::memory_order_relaxed) != vrsq;
++                             g_vrs_intensity.exchange(vrsi, std::memory_order_relaxed) != vrsi;
 +    if (vrs_changed) {
 +        g_vrs_applied_logged.store(false, std::memory_order_relaxed);
 +        const VkExtent2D r = vrs_current_rate();
-+        if (vrsq >= 0)
-+            MLR_LOGI(kTag, "VRS: applied sharpness %d, rate %ux%u%s", vrsq, r.width, r.height,
++        if (vrsi >= 0)
++            MLR_LOGI(kTag, "VRS: applied intensity %d (0 = off), rate %ux%u%s", vrsi, r.width, r.height,
 +                     g_pfn_set_fsr ? "" : " (not available on this driver: no effect)");
 +        else
 +            MLR_LOGI(kTag, "VRS: applied level %d, rate %ux%u%s", vrs, r.width, r.height,
@@ -1967,7 +2356,7 @@ index 8af47b6..d9c156f 100644
      if (!g_dispatch_guard_fn || !enc || !enc->active_pso || !enc->active_pso->fn) return true;
      if (std::memcmp(enc->active_pso->fn->meta.hash.data(), g_dispatch_guard_hash, sizeof(g_dispatch_guard_hash)) != 0) {
          return true;
-@@ -1805,6 +2004,7 @@ void cenc_dispatch_threads(MlrMTLComputeCommandEncoder* enc, objc::SEL, MTLSize
+@@ -1805,6 +2025,7 @@ void cenc_dispatch_threads(MlrMTLComputeCommandEncoder* enc, objc::SEL, MTLSize
              return;
          }
      }
@@ -1991,7 +2380,7 @@ index f71a4d6..ee04c55 100644
      bool dyn_valid = false;
      DynRasterValues dyn_sent{};
 diff --git a/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl b/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl
-index c0dd293..3b6c531 100644
+index c0dd293..3874e32 100644
 --- a/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl
 +++ b/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl
 @@ -1132,6 +1132,25 @@ void* cb_render_encoder_impl(MlrMTLCommandBuffer* cb, MlrMTLRenderPassDescriptor
@@ -2010,8 +2399,8 @@ index c0dd293..3b6c531 100644
 +        }
 +        const VkExtent2D r = vrs_ok ? vrs_current_rate() : VkExtent2D{1, 1};
 +        if (vrs_ok && !g_vrs_applied_logged.exchange(true, std::memory_order_relaxed))
-+            MLR_LOGI(kTag, "VRS: rate %ux%u sent to a %ux%u game pass (sharpness %d, level %d)", r.width, r.height,
-+                     ext.width, ext.height, g_vrs_sharpness.load(std::memory_order_relaxed),
++            MLR_LOGI(kTag, "VRS: rate %ux%u sent to a %ux%u game pass (intensity %d, level %d)", r.width, r.height,
++                     ext.width, ext.height, g_vrs_intensity.load(std::memory_order_relaxed),
 +                     g_vrs_level.load(std::memory_order_relaxed));
 +        enc->vrs_w = static_cast<uint8_t>(r.width);
 +        enc->vrs_h = static_cast<uint8_t>(r.height);
@@ -2020,7 +2409,7 @@ index c0dd293..3b6c531 100644
      if (enc->probe_pass || bc_wanted(cb)) {
          // Attachment summary for the GPU breadcrumb of this pass (PSO tags are appended by setRenderPipelineState).
          // Read only by the breadcrumb / frame probe at endEncoding, so unprofiled passes skip it.
-@@ -1394,6 +1410,14 @@ void apply_raster_state_locked(MlrMTLRenderCommandEncoder* enc) MLR_REQUIRES_SHA
+@@ -1394,6 +1413,14 @@ void apply_raster_state_locked(MlrMTLRenderCommandEncoder* enc) MLR_REQUIRES_SHA
              enc->sc_pending = false;
          }
      }
@@ -2164,7 +2553,7 @@ index 11eee76..3e81297 100644
      MlrMTLFunction* fn = nullptr;
      {
 diff --git a/runtime/graphics/vulkan/vk_context.cpp b/runtime/graphics/vulkan/vk_context.cpp
-index 4076a8d..71b1dcf 100644
+index 4076a8d..a707623 100644
 --- a/runtime/graphics/vulkan/vk_context.cpp
 +++ b/runtime/graphics/vulkan/vk_context.cpp
 @@ -642,6 +642,14 @@ bool VkContext::init(ANativeWindow* window, uint32_t width, uint32_t height, con
@@ -2172,7 +2561,7 @@ index 4076a8d..71b1dcf 100644
          query_tail = &rq_feat.pNext;
      }
 +    // Gato626 build: per-pipeline fragment shading rate (VRS), set as dynamic state on the game's render passes.
-+    const bool fsr_ext = avail_set.count(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME) != 0;
++    const bool fsr_ext = false;  // public Gato626 build: VRS off (experimental, only in the test builds)
 +    VkPhysicalDeviceFragmentShadingRateFeaturesKHR fsr_feat{
 +        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
 +    if (fsr_ext) {
