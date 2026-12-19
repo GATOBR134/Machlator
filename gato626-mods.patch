@@ -998,7 +998,7 @@ index 0000000..b75f40c
 +    }
 +}
 diff --git a/runtime/engines/unreal/unreal_module.cpp b/runtime/engines/unreal/unreal_module.cpp
-index be0087a..1519c37 100644
+index be0087a..8a29576 100644
 --- a/runtime/engines/unreal/unreal_module.cpp
 +++ b/runtime/engines/unreal/unreal_module.cpp
 @@ -307,11 +307,17 @@ void apply_user_cvars() {
@@ -1023,12 +1023,43 @@ index be0087a..1519c37 100644
          if (depth >= 3) return;
          DIR* d = opendir(at.c_str());
          if (!d) return;
-@@ -355,7 +361,7 @@ void apply_user_cvars() {
+@@ -327,6 +333,28 @@ void apply_user_cvars() {
+         }
+     };
+     walk(support, 0);
++    // Gato21: Unreal 4 on a Mac reads its config from ~/Library/Preferences/<project>/MacNoEditor (Lies of P,
++    // 2026-12-19: GameUserSettings.ini there; the Application Support walk found only Neowiz/UnrealEngine/4.27, which
++    // the game never reads, so every cvar was lost).
++    {
++        const std::string prefs = std::string(home) + "/Library/Preferences";
++        if (DIR* d = opendir(prefs.c_str())) {
++            std::vector<std::string> subs;
++            while (dirent* e = readdir(d)) {
++                if (e->d_name[0] != '.') subs.emplace_back(e->d_name);
++            }
++            closedir(d);
++            for (const auto& sub : subs) {
++                for (const char* plat : {"/MacNoEditor", "/Mac", "/MacClient"}) {
++                    const std::string cfg = prefs + "/" + sub + plat;
++                    struct stat st{};
++                    if (::stat((cfg + "/GameUserSettings.ini").c_str(), &st) == 0 ||
++                        ::stat((cfg + "/Engine.ini").c_str(), &st) == 0)
++                        dirs.push_back(cfg);
++                }
++            }
++        }
++    }
+     if (dirs.empty() && !wanted.empty()) {
+         // A first start: the engine makes the folder when it first saves its settings. Unreal 5's default one,
+         // Epic/<project>/Saved/Config/Mac (<project>: the one folder beside Engine under Contents/UE), is made now so
+@@ -355,7 +383,9 @@ void apply_user_cvars() {
          return;
      }
      for (const auto& dir : dirs) {
 -        const std::string p = dir.substr(support.size() + 1, dir.size() - support.size() - 1 - std::strlen("/Saved/Config/Mac"));
-+        const std::string p = dir.substr(support.size() + 1);
++        const std::string lib = std::string(home) + "/Library/";
++        const std::string p = dir.rfind(support + "/", 0) == 0 ? dir.substr(support.size() + 1)
++                              : dir.rfind(lib, 0) == 0 ? dir.substr(lib.size()) : dir;
          struct stat st{};
          const std::string ini = dir + "/Engine.ini", list = ini + ".mlr_cvars";
          std::vector<std::string> ours, lines;
